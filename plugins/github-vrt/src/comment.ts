@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { copyFile, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type Comparison, type CompareReport, type ComparisonStatus, differencesOf } from './compare.ts'
@@ -26,15 +27,21 @@ const PICTURES: Record<ComparisonStatus, readonly (keyof typeof SIDES)[]> = {
 const escapeName = (value: string) =>
   value.replace(/[^\p{L}\p{N} -]/gu, (character) => `&#${character.codePointAt(0)};`)
 
-const imageName = (index: number, side: keyof typeof SIDES) =>
-  `${String(index + 1).padStart(2, '0')}-${side}.png`
+const imageName = (index: number) => `${String(index + 1).padStart(2, '0')}.png`
+
+/** GitHub のコミットの画面で、その画像の差分の位置を指すリンク。変更前と変更後が揃うときだけ返す。 */
+const compareLink = ({ status }: Comparison, index: number) => {
+  if (status !== 'changed') return ''
+  const anchor = createHash('sha256').update(imageName(index)).digest('hex')
+  return ` <a href="%COMPARE_URL%#diff-${anchor}">比較を開く</a>`
+}
 
 const table = ({ status }: Comparison, index: number) => {
   const sides = PICTURES[status]
   return [
     `| ${sides.map((side) => SIDES[side].label).join(' | ')} |`,
     `|${sides.map(() => '---').join('|')}|`,
-    `| ${sides.map((side) => `![${SIDES[side].label}](./${imageName(index, side)})`).join(' | ')} |`,
+    `| ${sides.map((side) => `![${SIDES[side].label}](./${side}/${imageName(index)})`).join(' | ')} |`,
   ].join('\n')
 }
 
@@ -42,9 +49,9 @@ const variant = (comparison: Comparison, index: number, folded: boolean) => {
   const { size } = nameOf(comparison)
   const name = (tag: (value: string) => string) => (size ? `${tag(`<code>${escapeName(size)}</code>`)} ` : '')
   if (!folded) {
-    return `${name((value) => `**${value}**`)}${describeChange(comparison)}\n\n${table(comparison, index)}`
+    return `${name((value) => `**${value}**`)}${describeChange(comparison)}${compareLink(comparison, index)}\n\n${table(comparison, index)}`
   }
-  const summary = `${name((value) => `<b>${value}</b>`)}${describeChange(comparison)}`
+  const summary = `${name((value) => `<b>${value}</b>`)}${describeChange(comparison)}${compareLink(comparison, index)}`
   return `<details><summary>${summary}</summary>\n\n${table(comparison, index)}\n\n</details>`
 }
 
@@ -71,11 +78,13 @@ const markdown = ({ total }: CompareReport, screens: Screen[], count: number) =>
   ]
 }
 
-/** PR コメントの本文 comment.md と、本文が参照する画像を outDir に書き出す。 */
+/** PR コメントの本文 comment.md と、本文が参照する画像（before/ と after/ に同じ名前）を outDir に書き出す。 */
 export async function writeComment(input: CommentInput): Promise<void> {
   const differences = differencesOf(input.report)
   const screens = groupByScreen(differences.slice(0, config.commentLimit))
-  await mkdir(input.outDir, { recursive: true })
+  await Promise.all(
+    Object.keys(SIDES).map((side) => mkdir(join(input.outDir, side), { recursive: true })),
+  )
   await Promise.all(
     screens
       .flatMap(({ variants }) => variants)
@@ -83,7 +92,7 @@ export async function writeComment(input: CommentInput): Promise<void> {
         PICTURES[comparison.status].map((side) =>
           copyFile(
             join(input[SIDES[side].directory], `${comparison.key}.png`),
-            join(input.outDir, imageName(index, side)),
+            join(input.outDir, side, imageName(index)),
           ),
         ),
       ),

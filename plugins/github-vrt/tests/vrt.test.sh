@@ -73,6 +73,9 @@ check '比較先が無くて失敗したら前回のレポートを残さない'
 echo old > "$T/out/report.html"; compare "$T/b" "$T/h" --min-diff-pixels x >/dev/null
 check '下限の指定が不正で失敗したら前回のレポートを残さない' "$(remains)" no
 
+echo old > "$T/out/report.html"; compare "$T/b" "$T/h" --color-threshold 1.5 >/dev/null
+check '色のしきい値の指定が不正で失敗したら前回のレポートを残さない' "$(remains)" no
+
 pair() { rm -rf "$T/p"; mkdir -p "$T/p/b" "$T/p/h"; }
 compare_pair() { compare "$T/p/b" "$T/p/h" "$@"; }
 
@@ -134,7 +137,8 @@ check '変わった寸法を示す' "$(contains "$HTML" '高さ 20 → 30px')" y
 
 with_comment() { rm -rf "$T/c"; compare_pair --comment "$T/c" >/dev/null; }
 body() { cat "$T/c/comment.md"; }
-pngs() { find "$T/c" -name '*.png' | sed 's|.*/||' | sort | tr '\n' ' '; }
+pngs() { find "$T/c" -name '*.png' | sed "s|^$T/c/||" | sort | tr '\n' ' '; }
+compare_link() { echo "<a href=\"%COMPARE_URL%#diff-$(printf '%s.png' "$1" | shasum -a 256 | cut -d ' ' -f 1)\">比較を開く</a>"; }
 same_bytes() { cmp -s "$1" "$2" && echo yes || echo no; }
 
 pair
@@ -154,7 +158,7 @@ check 'コメントの本文を、画面ごとにまとめ、狭い幅は畳ん�
 
 | 変更前 |
 |---|
-| ![変更前](./01-before.png) |
+| ![変更前](./before/01.png) |
 
 #### <code>new</code>
 
@@ -162,27 +166,27 @@ check 'コメントの本文を、画面ごとにまとめ、狭い幅は畳ん�
 
 | 変更後 |
 |---|
-| ![変更後](./02-after.png) |
+| ![変更後](./after/02.png) |
 
 #### <code>top</code>
 
-**<code>PC</code>** 30% が変化、高さ 100 → 80px
+**<code>PC</code>** 30% が変化、高さ 100 → 80px '"$(compare_link 03)"'
 
 | 変更前 | 変更後 |
 |---|---|
-| ![変更前](./03-before.png) | ![変更後](./03-after.png) |
+| ![変更前](./before/03.png) | ![変更後](./after/03.png) |
 
-<details><summary><b><code>スマホ</code></b> 40% が変化、高さ 100 → 80px</summary>
+<details><summary><b><code>スマホ</code></b> 40% が変化、高さ 100 → 80px '"$(compare_link 04)"'</summary>
 
 | 変更前 | 変更後 |
 |---|---|
-| ![変更前](./04-before.png) | ![変更後](./04-after.png) |
+| ![変更前](./before/04.png) | ![変更後](./after/04.png) |
 
 </details>'
 check '本文が参照する画像だけを書き出す' "$(pngs)" \
-  '01-before.png 02-after.png 03-after.png 03-before.png 04-after.png 04-before.png '
-check '画像は元の PNG とバイト一致する' "$(for spec in 01-before:b/gone 02-after:h/new 03-before:b/top--pc \
-  03-after:h/top--pc 04-before:b/top--mobile 04-after:h/top--mobile; do
+  'after/02.png after/03.png after/04.png before/01.png before/03.png before/04.png '
+check '画像は元の PNG とバイト一致する' "$(for spec in before/01:b/gone after/02:h/new before/03:b/top--pc \
+  after/03:h/top--pc before/04:b/top--mobile after/04:h/top--mobile; do
   same_bytes "$T/c/${spec%%:*}.png" "$T/p/${spec#*:}.png"; done | tr '\n' ' ')" 'yes yes yes yes yes yes '
 
 pair

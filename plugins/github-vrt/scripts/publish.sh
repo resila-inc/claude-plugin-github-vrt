@@ -12,6 +12,8 @@ fail() { echo "::error::$1"; exit 1; }
 
 MARKER='<!-- github-vrt -->'
 PLACEHOLDER='%REPORT_URL%'
+SERVER="${GITHUB_SERVER_URL:-https://github.com}"
+IMAGE_REF="refs/github-vrt/pr-$PR"
 VRT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/dist/vrt.mjs"
 
 current="$(gh pr view "$PR" --json headRefOid --jq .headRefOid)"
@@ -23,6 +25,7 @@ fi
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 node "$VRT" --base "$BASE_DIR" --head "$HEAD_DIR" --out "$T/vrt.html" --comment "$T/comment" \
+  --color-threshold "${COLOR_THRESHOLD:-0}" \
   --title "PR #$PR の画面の変更（${BASE_SHA:0:7} → ${HEAD_SHA:0:7}）"
 
 comments="$(gh api --paginate "repos/$GH_REPO/issues/$PR/comments?per_page=100")"
@@ -31,15 +34,24 @@ marked="$(jq -r --arg author "$COMMENT_AUTHOR" --arg marker "$MARKER" \
 target="$(head -n 1 <<<"$marked")"
 
 images=("$T/comment"/*.png)
-attach=()
-if [ -e "${images[0]}" ]; then
-  for image in "${images[@]}"; do attach+=(--attach "$image"); done
-fi
+has_images=no
+[ ! -e "${images[0]}" ] || has_images=yes
 
-if [ ${#attach[@]} -eq 0 ] && [ -z "$marked" ]; then
+if [ "$has_images" = no ] && [ -z "$marked" ]; then
   echo '差分が無く、更新するコメントも無いので投稿しない'
   exit 0
 fi
+
+store_images() {
+  local repo="$T/images"
+  mkdir "$repo" && cp "${images[@]}" "$repo" && git -C "$repo" init -q && git -C "$repo" add . || return 1
+  git -C "$repo" -c user.name='github-actions[bot]' \
+    -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+    commit -q -m "PR #$PR の画面 ($HEAD_SHA)" || return 1
+  git -C "$repo" -c credential.helper= -c credential.helper='!gh auth git-credential' \
+    push -q --force "$SERVER/$GH_REPO.git" "HEAD:$IMAGE_REF" >&2 || return 1
+  git -C "$repo" rev-parse HEAD
+}
 
 publish_report() {
   local output number
@@ -49,12 +61,14 @@ publish_report() {
   output="$(gh pr-artifact publish "$PR" "$T/vrt.html#VRT" --commit "$HEAD_SHA")" || return 1
   number="$(awk -F '\t' '$1 == "created" || $1 == "updated" { print $2; exit }' <<<"$output")"
   [[ "$number" =~ ^[0-9]+$ ]] || return 1
-  echo "${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/pull/$PR/artifacts/$number"
+  echo "$SERVER/$GH_REPO/pull/$PR/artifacts/$number"
 }
 
 status=0
 content="$(cat "$T/comment/comment.md")"
-if [ ${#attach[@]} -gt 0 ]; then
+if [ "$has_images" = yes ]; then
+  stored="$(store_images)" || fail '画像をリポジトリに置けなかった'
+  content="${content//](.\//]($SERVER/$GH_REPO/raw/$stored/}"
   if url="$(publish_report)"; then
     content="${content/"$PLACEHOLDER"/$url}"
   else
@@ -69,24 +83,11 @@ printf '%s\n%s\n\n<sub>比較したコミット: <code>%s</code> → <code>%s</c
   "$MARKER" "$content" "${BASE_SHA:0:7}" "${HEAD_SHA:0:7}" >"$body"
 
 delete_comment() { gh api -X DELETE "repos/$GH_REPO/issues/comments/$1"; }
-rewrite_target() { gh api -X PATCH "repos/$GH_REPO/issues/comments/$target" -F "body=@$1" --silent; }
 
-if [ ${#attach[@]} -eq 0 ]; then
-  rewrite_target "$body"
+if [ -n "$target" ]; then
+  gh api -X PATCH "repos/$GH_REPO/issues/comments/$target" -F "body=@$body" --silent
 else
-  posted=0
-  output="$(gh pr comment "$PR" --body-file "$body" "${attach[@]}")" || posted=$?
-  added="$(sed -n 's/.*#issuecomment-\([0-9][0-9]*\)$/\1/p' <<<"$output")"
-  if [ "$posted" -ne 0 ]; then
-    [ -z "$added" ] || delete_comment "$added"
-    fail 'コメントを投稿できなかった'
-  fi
-  if [ -n "$target" ]; then
-    [ -n "$added" ] || fail '投稿したコメントの番号を読み取れなかった'
-    gh api "repos/$GH_REPO/issues/comments/$added" --jq .body >"$T/posted.md"
-    rewrite_target "$T/posted.md"
-    delete_comment "$added"
-  fi
+  gh api -X POST "repos/$GH_REPO/issues/$PR/comments" -F "body=@$body" --silent
 fi
 
 for id in $(tail -n +2 <<<"$marked"); do delete_comment "$id"; done

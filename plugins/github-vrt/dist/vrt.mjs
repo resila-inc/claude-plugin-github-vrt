@@ -2298,7 +2298,7 @@ var import_pngjs = __toESM(require_png(), 1);
 
 // src/config.ts
 var config = {
-  pixelmatchThreshold: 0,
+  colorThreshold: 0,
   pixelmatchIncludeAA: true,
   minDiffPixels: 8,
   diffColor: [219, 39, 119],
@@ -2314,7 +2314,8 @@ var differencesOf = ({ comparisons }) => comparisons.filter(({ status }) => stat
 async function compareAll({
   baselineDir: baselineDir2,
   currentDir: currentDir2,
-  minDiffPixels: minDiffPixels2
+  minDiffPixels: minDiffPixels2,
+  colorThreshold: colorThreshold2
 }) {
   const [baselineKeys, currentKeys] = await Promise.all([
     listPngKeys(baselineDir2),
@@ -2326,7 +2327,15 @@ async function compareAll({
   const keys = [.../* @__PURE__ */ new Set([...baselineKeys, ...currentKeys])].sort();
   const results = await Array.fromAsync(
     keys,
-    (key) => compareOne({ key, baselineDir: baselineDir2, currentDir: currentDir2, baselineKeys, currentKeys, minDiffPixels: minDiffPixels2 })
+    (key) => compareOne({
+      key,
+      baselineDir: baselineDir2,
+      currentDir: currentDir2,
+      baselineKeys,
+      currentKeys,
+      minDiffPixels: minDiffPixels2,
+      colorThreshold: colorThreshold2
+    })
   );
   const comparisons = results.map(({ comparison }) => comparison);
   const countOf = (status) => comparisons.filter((comparison) => comparison.status === status).length;
@@ -2376,7 +2385,7 @@ async function compareOne(input) {
     width,
     height,
     {
-      threshold: config.pixelmatchThreshold,
+      threshold: input.colorThreshold,
       includeAA: config.pixelmatchIncludeAA,
       diffMask: true,
       diffColor: [...config.diffColor]
@@ -3251,14 +3260,15 @@ ${VIEWER}
 // src/main.ts
 var USAGE = `\u4F7F\u3044\u65B9:
   node vrt.mjs --base \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA --head \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA --out \u30D5\u30A1\u30A4\u30EB.html
-    [--title \u898B\u51FA\u3057] [--min-diff-pixels ${config.minDiffPixels}] [--comment \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA]
+    [--title \u898B\u51FA\u3057] [--min-diff-pixels ${config.minDiffPixels}] [--color-threshold ${config.colorThreshold}] [--comment \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA]
 
   2 \u3064\u306E\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u306E\u540C\u3058\u540D\u524D\u306E PNG \u3092\u6BD4\u3079\u3001\u5DEE\u5206\u306E\u3042\u308B\u753B\u9762\u3060\u3051\u3092 1 \u30D5\u30A1\u30A4\u30EB\u306E HTML \u306B\u307E\u3068\u3081\u308B\u3002
   \u6A19\u6E96\u51FA\u529B\u306F\u8981\u7D04\u3060\u3051\u3002\u753B\u50CF\u3092\u958B\u304B\u305A\u306B\u3001\u3069\u306E\u753B\u9762\u304C\u3069\u308C\u3060\u3051\u5909\u308F\u3063\u305F\u304B\u3092\u5224\u65AD\u3067\u304D\u308B
 
   \u6BD4\u3079\u308B\u306E\u306F\u76F4\u4E0B\u306E .png \u3060\u3051\u3002\u30B5\u30D6\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u306E\u753B\u50CF\u3084 .PNG \u304C\u3042\u308C\u3070\u5931\u6557\u306B\u3059\u308B
-  \u8272\u306F\u5C11\u3057\u3067\u3082\u9055\u3048\u3070\u5DEE\u5206\u306B\u6570\u3048\u308B\u3002\u30B5\u30A4\u30BA\u306E\u5909\u5316\u306F\u3001\u753B\u7D20\u6570\u306B\u304B\u304B\u308F\u3089\u305A\u5909\u66F4\u306B\u6570\u3048\u308B
+  \u8272\u306F\u65E2\u5B9A\u3067\u306F\u5C11\u3057\u3067\u3082\u9055\u3048\u3070\u5DEE\u5206\u306B\u6570\u3048\u308B\u3002\u30B5\u30A4\u30BA\u306E\u5909\u5316\u306F\u3001\u753B\u7D20\u6570\u306B\u304B\u304B\u308F\u3089\u305A\u5909\u66F4\u306B\u6570\u3048\u308B
   --min-diff-pixels: \u3053\u306E\u753B\u7D20\u6570\u4EE5\u4E0B\u306E\u5DEE\u5206\u306F\u3001\u63CF\u753B\u306E\u63FA\u3089\u304E\u3068\u3057\u3066\u5909\u66F4\u306B\u6570\u3048\u306A\u3044
+  --color-threshold: \u7121\u8996\u3059\u308B\u8272\u306E\u5DEE\uFF080\u301C1\uFF09\u3002\u63CF\u753B\u306E\u63FA\u3089\u304E\u3067\u8272\u304C\u308F\u305A\u304B\u306B\u5909\u308F\u308B\u74B0\u5883\u3067\u4E0A\u3052\u308B
   --out \u306B\u524D\u56DE\u306E\u30D5\u30A1\u30A4\u30EB\u304C\u3042\u308C\u3070\u3001\u6BD4\u8F03\u306E\u524D\u306B\u6D88\u3059\uFF08\u5931\u6557\u6642\u306B\u53E4\u3044\u7D50\u679C\u3092\u6B8B\u3055\u306A\u3044\uFF09
   --comment: PR \u30B3\u30E1\u30F3\u30C8\u306E\u672C\u6587 comment.md \u3068\u753B\u50CF\u3092\u66F8\u304D\u51FA\u3059\u3002\u7A7A\u3067\u306A\u3044\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u306A\u3089\u5931\u6557\u306B\u3059\u308B
   PR \u3078\u8F09\u305B\u308B: gh pr-artifact publish <PR> '\u30D5\u30A1\u30A4\u30EB.html#VRT'`;
@@ -3279,6 +3289,7 @@ var { values } = parseArgs({
     comment: { type: "string" },
     title: { type: "string", default: "VRT" },
     "min-diff-pixels": { type: "string", default: String(config.minDiffPixels) },
+    "color-threshold": { type: "string", default: String(config.colorThreshold) },
     help: { type: "boolean", default: false }
   }
 });
@@ -3296,11 +3307,13 @@ if (commentDir && existsSync(commentDir) && (await readdir2(commentDir)).length 
 }
 var minDiffPixels = Number(values["min-diff-pixels"]);
 if (!(minDiffPixels >= 0)) fail("--min-diff-pixels \u306F 0 \u4EE5\u4E0A\u306E\u6570\u3067\u6307\u5B9A\u3059\u308B");
+var colorThreshold = Number(values["color-threshold"]);
+if (!(colorThreshold >= 0 && colorThreshold <= 1)) fail("--color-threshold \u306F 0 \u4EE5\u4E0A 1 \u4EE5\u4E0B\u306E\u6570\u3067\u6307\u5B9A\u3059\u308B");
 for (const dir of [baselineDir, currentDir]) {
   if (!existsSync(dir)) fail(`\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u304C\u7121\u3044: ${dir}`);
 }
 try {
-  const report = await compareAll({ baselineDir, currentDir, minDiffPixels });
+  const report = await compareAll({ baselineDir, currentDir, minDiffPixels, colorThreshold });
   const html2 = await renderReport({ report, baselineDir, currentDir, title: values.title });
   await mkdir2(dirname(outFile), { recursive: true });
   await writeFile2(outFile, html2);

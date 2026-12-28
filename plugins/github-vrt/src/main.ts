@@ -9,14 +9,15 @@ import { renderReport } from './report.ts'
 
 const USAGE = `使い方:
   node vrt.mjs --base ディレクトリ --head ディレクトリ --out ファイル.html
-    [--title 見出し] [--min-diff-pixels ${config.minDiffPixels}] [--comment ディレクトリ]
+    [--title 見出し] [--min-diff-pixels ${config.minDiffPixels}] [--color-threshold ${config.colorThreshold}] [--comment ディレクトリ]
 
   2 つのディレクトリの同じ名前の PNG を比べ、差分のある画面だけを 1 ファイルの HTML にまとめる。
   標準出力は要約だけ。画像を開かずに、どの画面がどれだけ変わったかを判断できる
 
   比べるのは直下の .png だけ。サブディレクトリの画像や .PNG があれば失敗にする
-  色は少しでも違えば差分に数える。サイズの変化は、画素数にかかわらず変更に数える
+  色は既定では少しでも違えば差分に数える。サイズの変化は、画素数にかかわらず変更に数える
   --min-diff-pixels: この画素数以下の差分は、描画の揺らぎとして変更に数えない
+  --color-threshold: 無視する色の差（0〜1）。描画の揺らぎで色がわずかに変わる環境で上げる
   --out に前回のファイルがあれば、比較の前に消す（失敗時に古い結果を残さない）
   --comment: PR コメントの本文 comment.md と画像を書き出す。空でないディレクトリなら失敗にする
   PR へ載せる: gh pr-artifact publish <PR> 'ファイル.html#VRT'`
@@ -41,6 +42,7 @@ const { values } = parseArgs({
     comment: { type: 'string' },
     title: { type: 'string', default: 'VRT' },
     'min-diff-pixels': { type: 'string', default: String(config.minDiffPixels) },
+    'color-threshold': { type: 'string', default: String(config.colorThreshold) },
     help: { type: 'boolean', default: false },
   },
 })
@@ -59,12 +61,14 @@ if (commentDir && existsSync(commentDir) && (await readdir(commentDir)).length >
 }
 const minDiffPixels = Number(values['min-diff-pixels'])
 if (!(minDiffPixels >= 0)) fail('--min-diff-pixels は 0 以上の数で指定する')
+const colorThreshold = Number(values['color-threshold'])
+if (!(colorThreshold >= 0 && colorThreshold <= 1)) fail('--color-threshold は 0 以上 1 以下の数で指定する')
 for (const dir of [baselineDir, currentDir]) {
   if (!existsSync(dir)) fail(`ディレクトリが無い: ${dir}`)
 }
 
 try {
-  const report = await compareAll({ baselineDir, currentDir, minDiffPixels })
+  const report = await compareAll({ baselineDir, currentDir, minDiffPixels, colorThreshold })
   const html = await renderReport({ report, baselineDir, currentDir, title: values.title })
   await mkdir(dirname(outFile), { recursive: true })
   await writeFile(outFile, html)

@@ -35,6 +35,7 @@ export type CompareInput = {
   baselineDir: string
   currentDir: string
   minDiffPixels: number
+  colorThreshold: number
 }
 
 /** 一致した画面を除き、見落としの影響が大きい順（追加・削除、差分の割合が大きい変更）に並べて返す。 */
@@ -50,6 +51,7 @@ export async function compareAll({
   baselineDir,
   currentDir,
   minDiffPixels,
+  colorThreshold,
 }: CompareInput): Promise<CompareReport> {
   const [baselineKeys, currentKeys] = await Promise.all([
     listPngKeys(baselineDir),
@@ -61,7 +63,15 @@ export async function compareAll({
 
   const keys = [...new Set([...baselineKeys, ...currentKeys])].sort()
   const results = await Array.fromAsync(keys, (key) =>
-    compareOne({ key, baselineDir, currentDir, baselineKeys, currentKeys, minDiffPixels }),
+    compareOne({
+      key,
+      baselineDir,
+      currentDir,
+      baselineKeys,
+      currentKeys,
+      minDiffPixels,
+      colorThreshold,
+    }),
   )
   const comparisons = results.map(({ comparison }) => comparison)
 
@@ -125,7 +135,7 @@ async function compareOne(input: CompareOneInput): Promise<CompareOneResult> {
     width,
     height,
     {
-      threshold: config.pixelmatchThreshold,
+      threshold: input.colorThreshold,
       includeAA: config.pixelmatchIncludeAA,
       diffMask: true,
       diffColor: [...config.diffColor],

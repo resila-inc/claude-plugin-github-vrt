@@ -73,6 +73,9 @@ check '比較先が無くて失敗したら前回のレポートを残さない'
 echo old > "$T/out/report.html"; compare "$T/b" "$T/h" --min-diff-pixels x >/dev/null
 check '下限の指定が不正で失敗したら前回のレポートを残さない' "$(remains)" no
 
+echo old > "$T/out/report.html"; compare "$T/b" "$T/h" --color-threshold 1.5 >/dev/null
+check '色のしきい値の指定が不正で失敗したら前回のレポートを残さない' "$(remains)" no
+
 pair() { rm -rf "$T/p"; mkdir -p "$T/p/b" "$T/p/h"; }
 compare_pair() { compare "$T/p/b" "$T/p/h" "$@"; }
 

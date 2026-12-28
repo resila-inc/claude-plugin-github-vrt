@@ -1,0 +1,159 @@
+# github-vrt
+
+PR の変更前と変更後の画面を比べ、差分のある画面だけを 1 ファイルの HTML にまとめて、GitHub PR Artifacts に載せる Claude Code プラグイン。
+
+差分はスクリプトが検出し、Claude は要約だけを読む。画面の数が増えても、画像を読むためのトークンは増えない。人は 1 ページの中で、変更前と変更後を並べて見比べられる。左の一覧から見たい画面へ移動できる。重ね合わせと差分のみは、拡大しなくても画像ごとのスイッチで選べる。拡大すれば、変更前と変更後の切り替えもできる。
+
+## インストール
+
+```
+/plugin marketplace add resila-inc/claude-plugin-github-vrt
+/plugin install github-vrt@github-vrt
+```
+
+- Node.js 22 以上
+- PR に載せるときは、GitHub CLI と `gh pr-artifact` 拡張（`gh extension install github/gh-pr-artifact`）
+- PR Artifacts はプレビュー機能。見る人も、GitHub の Feature Preview で有効にする
+- PR の Overview には、Artifact の名前とリンクだけが出る。中身は名前を押して開く
+
+## 使い方
+
+```
+/github-vrt:compare 123
+```
+
+変更前と変更後を撮り、比べ、結果を報告する。PR に載せる前には必ず尋ねる。
+
+## 撮影コマンドを用意する
+
+画面の起動方法・ダミーデータ・ログインはプロジェクトごとに違うので、撮影は含まない。対象のリポジトリの `package.json` に、次の形の `visual:capture` を用意する。
+
+```
+visual:capture --out <ディレクトリ> [--app-dir <アプリのディレクトリ>]
+```
+
+npm では `npm run visual:capture -- --out <ディレクトリ>` のように `run` と `--` を付ける。`--` が無いと、引数が npm に取られて撮影コマンドに届かない。
+
+- `--app-dir` のアプリ（既定はそのリポジトリ）を起動し、`--out` の直下に `<画面名>--<幅の名前>.png` を保存する
+- 同じコードを 2 回撮れば同じ画像になるよう、データ・時刻・アニメーションを固定する
+- 1 画面でも撮れなければ、0 以外で終わる
+- 本番や共有の環境につながず、実在の人のデータを写さない
+
+## 比較だけを使う
+
+同じ名前の PNG を 2 つのディレクトリに用意すれば、撮影の方法は問わない。
+
+```
+node plugins/github-vrt/dist/vrt.mjs --base 変更前 --head 変更後 --out vrt.html
+```
+
+- 色は少しでも違えば差分に数える。8px 以下の差分は、描画の揺らぎとして変更に数えない（`--min-diff-pixels` で変えられる）
+- サイズの変化は、画素数にかかわらず変更に数える
+- 直下の `.png` だけを比べる。サブディレクトリの画像や `.PNG` があれば失敗にする
+- 標準出力の一覧は 20 件、HTML は 300 件まで。追加・削除を先に、変更は差分の大きい順に並べ、省略した件数を示す
+
+## GitHub Actions で PR コメントに並べる
+
+このリポジトリは composite action としても使える。2 組の PNG を渡すと、レポートを PR Artifacts に `VRT` の名前で載せ、変更前と変更後の画像を並べた PR コメントを 1 つだけ保つ。push のたびに最新の内容へ差し替える。撮影はしないので、上の `visual:capture` などで PNG を用意する。
+
+```yaml
+name: vrt
+on:
+  pull_request:
+concurrency:
+  group: vrt-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      base-sha: ${{ steps.base.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - id: base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: echo "sha=$(git merge-base "$BASE" HEAD)" >> "$GITHUB_OUTPUT"
+      - env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          (cd "$RUNNER_TEMP/base" && npm ci)
+          npm ci
+          npm run visual:capture -- --out "$PWD/shots/head"
+          npm run visual:capture -- --app-dir "$RUNNER_TEMP/base" --out "$PWD/shots/base"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screens
+          path: shots
+
+  comment:
+    needs: capture
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: screens
+          path: shots
+      - uses: resila-inc/claude-plugin-github-vrt@<コミットの SHA>
+        with:
+          base: shots/base
+          head: shots/head
+          base-sha: ${{ needs.capture.outputs.base-sha }}
+          head-sha: ${{ github.event.pull_request.head.sha }}
+          pr: ${{ github.event.pull_request.number }}
+```
+
+- 撮影する job は `contents: read` だけにし、投稿する job だけに `contents: write` と `pull-requests: write` を渡す。画像は upload-artifact と download-artifact で受け渡す。PR のコードを、書き込み権限のある job で動かさないため
+- 同時に動く実行の制御は、action ではなく workflow の `concurrency` で行う
+- fork と Dependabot の PR では、トークンで書き込めないので動かさない
+- このリポジトリを非公開のまま使うときは、このリポジトリの Settings → Actions → General の Access で、使う側からの利用を許可する
+- runner には、Node.js 22 以上と、`gh pr comment --attach` が使える版の GitHub CLI が要る
+- `token` を既定から変えるときは、そのトークンで投稿したコメントの作者を `comment-author` に指定する（既定は `github-actions[bot]`）
+- 差分が無くなったら、残っているコメントを「変更なし」に書き換える。コメントが無ければ何も投稿しない
+- コメントに並べる画像は 10 枚分（幅違いも 1 枚と数える）まで。残りはレポートで見る
+- 差し替えるときは、新しいコメントに画像を添付してから、その本文を前のコメントへ写し、新しい方を消す。前のコメントの位置は変わらない
+- 差分が無くなっても、前に載せた `VRT` のレポートは消さない
+- GitHub に添付できる画像は 1 枚 10MB まで。超える画像があると、コメントは更新されず失敗で終わる
+- Actions のトークンで画像を添付できるかは、まだ実際の runner で確かめていない
+
+## しないこと
+
+- **CI での合否判定**: 差分があっても終了コードは 0。変更が意図どおりかは人が判断する
+- **基準画像の保管**: 正解の画像は持たず、毎回、変更前と変更後を撮って比べる
+
+## 開発
+
+```
+cd plugins/github-vrt
+npm ci
+npm run typecheck
+npm run build   # dist/vrt.mjs を作り直す。コミットに含める
+npm test
+npx playwright install chromium-headless-shell   # 初回だけ
+npm run test:browser   # GitHub の制約を再現したブラウザでレポートを操作する
+```
+
+利用者が `npm install` をしなくて済むよう、依存を含めた `dist/vrt.mjs` をコミットしている。ソースと食い違えば CI が落ちる。
+
+## ライセンス
+
+MIT。同梱しているライブラリのライセンスは `plugins/github-vrt/THIRD_PARTY_LICENSES.md` にある。

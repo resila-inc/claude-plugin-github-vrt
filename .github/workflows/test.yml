@@ -1,0 +1,29 @@
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: plugins/github-vrt
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: dist がソースと一致している
+        run: git diff --exit-code -- dist
+      - run: npm test
+      - run: npx playwright install --with-deps chromium-headless-shell
+      - run: npm run test:browser

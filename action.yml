@@ -1,0 +1,40 @@
+name: github-vrt
+description: 変更前と変更後の画面の PNG を比べ、レポートを PR Artifacts に載せて、画像を並べた PR コメントを 1 つに保つ
+inputs:
+  base:
+    description: 変更前の PNG のディレクトリ
+    required: true
+  head:
+    description: 変更後の PNG のディレクトリ
+    required: true
+  base-sha:
+    description: 変更前のコミットの SHA（40 桁）
+    required: true
+  head-sha:
+    description: 変更後のコミットの SHA（40 桁）
+    required: true
+  pr:
+    description: PR 番号
+    required: true
+  token:
+    description: PR に書き込むトークン
+    required: false
+    default: ${{ github.token }}
+  comment-author:
+    description: token で投稿したコメントの作者のログイン名
+    required: false
+    default: github-actions[bot]
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        BASE_DIR: ${{ inputs.base }}
+        HEAD_DIR: ${{ inputs.head }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        PR: ${{ inputs.pr }}
+        GH_TOKEN: ${{ inputs.token }}
+        COMMENT_AUTHOR: ${{ inputs.comment-author }}
+        GH_REPO: ${{ github.repository }}
+      run: bash "$GITHUB_ACTION_PATH/plugins/github-vrt/scripts/publish.sh"

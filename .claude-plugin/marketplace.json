@@ -1,0 +1,23 @@
+{
+  "name": "github-vrt",
+  "description": "PR の画面の変更前後を比べる Claude Code プラグイン",
+  "owner": {
+    "name": "resila-inc"
+  },
+  "metadata": {
+    "pluginRoot": "./plugins"
+  },
+  "plugins": [
+    {
+      "name": "github-vrt",
+      "source": "./plugins/github-vrt",
+      "description": "PR の変更前後の画面を比べ、差分のある画面だけを 1 ファイルの HTML にまとめて GitHub PR Artifacts に載せる。",
+      "category": "testing",
+      "tags": [
+        "vrt",
+        "visual-regression",
+        "pull-request"
+      ]
+    }
+  ]
+}

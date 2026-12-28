@@ -33,24 +33,30 @@ marked="$(jq -r --arg author "$COMMENT_AUTHOR" --arg marker "$MARKER" \
   '.[] | select(.user.login == $author and (.body // "" | startswith($marker))) | .id' <<<"$comments")"
 target="$(head -n 1 <<<"$marked")"
 
-images=("$T/comment"/*.png)
 has_images=no
-[ ! -e "${images[0]}" ] || has_images=yes
+[ -z "$(find "$T/comment" -name '*.png' -print -quit)" ] || has_images=yes
 
 if [ "$has_images" = no ] && [ -z "$marked" ]; then
   echo '差分が無く、更新するコメントも無いので投稿しない'
   exit 0
 fi
 
+IMAGES="$T/images"
+
+commit_side() {
+  find "$IMAGES" -maxdepth 1 -name '*.png' -delete && cp -R "$T/comment/$1/." "$IMAGES" &&
+    git -C "$IMAGES" add -A &&
+    git -C "$IMAGES" -c user.name='github-actions[bot]' \
+      -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+      commit -q --allow-empty -m "$2"
+}
+
 store_images() {
-  local repo="$T/images"
-  mkdir "$repo" && cp "${images[@]}" "$repo" && git -C "$repo" init -q && git -C "$repo" add . || return 1
-  git -C "$repo" -c user.name='github-actions[bot]' \
-    -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-    commit -q -m "PR #$PR の画面 ($HEAD_SHA)" || return 1
-  git -C "$repo" -c credential.helper= -c credential.helper='!gh auth git-credential' \
-    push -q --force "$SERVER/$GH_REPO.git" "HEAD:$IMAGE_REF" >&2 || return 1
-  git -C "$repo" rev-parse HEAD
+  git init -q "$IMAGES" &&
+    commit_side before "PR #$PR の変更前 ($BASE_SHA)" &&
+    commit_side after "PR #$PR の変更後 ($HEAD_SHA)" &&
+    git -C "$IMAGES" -c credential.helper= -c credential.helper='!gh auth git-credential' \
+      push -q --force "$SERVER/$GH_REPO.git" "HEAD:$IMAGE_REF"
 }
 
 publish_report() {
@@ -67,8 +73,12 @@ publish_report() {
 status=0
 content="$(cat "$T/comment/comment.md")"
 if [ "$has_images" = yes ]; then
-  stored="$(store_images)" || fail '画像をリポジトリに置けなかった'
-  content="${content//](.\//]($SERVER/$GH_REPO/raw/$stored/}"
+  store_images || fail '画像をリポジトリに置けなかった'
+  before="$(git -C "$IMAGES" rev-parse HEAD~1)"
+  after="$(git -C "$IMAGES" rev-parse HEAD)"
+  content="${content//](.\/before\//]($SERVER/$GH_REPO/raw/$before/}"
+  content="${content//](.\/after\//]($SERVER/$GH_REPO/raw/$after/}"
+  content="${content//%COMPARE_URL%/$SERVER/$GH_REPO/commit/$after}"
   if url="$(publish_report)"; then
     content="${content/"$PLACEHOLDER"/$url}"
   else

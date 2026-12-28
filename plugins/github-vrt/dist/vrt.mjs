@@ -2130,6 +2130,7 @@ import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 // src/comment.ts
+import { createHash } from "node:crypto";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join as join2 } from "node:path";
 
@@ -2469,24 +2470,29 @@ var PICTURES = {
   unchanged: []
 };
 var escapeName = (value) => value.replace(/[^\p{L}\p{N} -]/gu, (character) => `&#${character.codePointAt(0)};`);
-var imageName = (index, side) => `${String(index + 1).padStart(2, "0")}-${side}.png`;
+var imageName = (index) => `${String(index + 1).padStart(2, "0")}.png`;
+var compareLink = ({ status }, index) => {
+  if (status !== "changed") return "";
+  const anchor = createHash("sha256").update(imageName(index)).digest("hex");
+  return ` <a href="%COMPARE_URL%#diff-${anchor}">\u6BD4\u8F03\u3092\u958B\u304F</a>`;
+};
 var table = ({ status }, index) => {
   const sides = PICTURES[status];
   return [
     `| ${sides.map((side) => SIDES[side].label).join(" | ")} |`,
     `|${sides.map(() => "---").join("|")}|`,
-    `| ${sides.map((side) => `![${SIDES[side].label}](./${imageName(index, side)})`).join(" | ")} |`
+    `| ${sides.map((side) => `![${SIDES[side].label}](./${side}/${imageName(index)})`).join(" | ")} |`
   ].join("\n");
 };
 var variant = (comparison, index, folded) => {
   const { size } = nameOf(comparison);
   const name = (tag) => size ? `${tag(`<code>${escapeName(size)}</code>`)} ` : "";
   if (!folded) {
-    return `${name((value) => `**${value}**`)}${describeChange(comparison)}
+    return `${name((value) => `**${value}**`)}${describeChange(comparison)}${compareLink(comparison, index)}
 
 ${table(comparison, index)}`;
   }
-  const summary2 = `${name((value) => `<b>${value}</b>`)}${describeChange(comparison)}`;
+  const summary2 = `${name((value) => `<b>${value}</b>`)}${describeChange(comparison)}${compareLink(comparison, index)}`;
   return `<details><summary>${summary2}</summary>
 
 ${table(comparison, index)}
@@ -2517,13 +2523,15 @@ var markdown = ({ total }, screens, count) => {
 async function writeComment(input) {
   const differences = differencesOf(input.report);
   const screens = groupByScreen(differences.slice(0, config.commentLimit));
-  await mkdir(input.outDir, { recursive: true });
+  await Promise.all(
+    Object.keys(SIDES).map((side) => mkdir(join2(input.outDir, side), { recursive: true }))
+  );
   await Promise.all(
     screens.flatMap(({ variants }) => variants).flatMap(
       (comparison, index) => PICTURES[comparison.status].map(
         (side) => copyFile(
           join2(input[SIDES[side].directory], `${comparison.key}.png`),
-          join2(input.outDir, imageName(index, side))
+          join2(input.outDir, side, imageName(index))
         )
       )
     )

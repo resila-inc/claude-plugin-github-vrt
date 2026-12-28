@@ -67,7 +67,7 @@ patched() { sed -n 's|^api -X PATCH repos/owner/repo/issues/comments/\([0-9]*\) 
 deleted() { sed -n 's|^api -X DELETE repos/owner/repo/issues/comments/||p' "$T/stub/calls" | tr '\n' ' '; }
 posted() { grep -c '^api -X POST repos/owner/repo/issues/5/comments ' "$T/stub/calls"; }
 body() { cat "$T/stub/body.md"; }
-stored() { git -C "$REMOTE" rev-parse -q --verify refs/github-vrt/pr-5; }
+stored() { git -C "$REMOTE" rev-parse -q --verify "refs/github-vrt/pr-5${1:-}"; }
 
 reset
 OUT="$(publish)"; check '差分があれば 0 で終わる' "$?" 0
@@ -80,11 +80,14 @@ check '本文は比べたコミットで終わる' "$(body | tail -n 1)" \
   '<sub>比較したコミット: <code>1111111</code> → <code>2222222</code></sub>'
 check 'レポートへのリンクを入れる' \
   "$(contains "$(body)" "]($T/server/owner/repo/pull/5/artifacts/7)**")" yes
-check '画像を PR 専用の参照に置く' \
-  "$(git -C "$REMOTE" ls-tree --name-only refs/github-vrt/pr-5 | tr '\n' ' ')" '01-after.png 01-before.png '
+same_image() { git -C "$REMOTE" show "refs/github-vrt/pr-5$1:01.png" | cmp -s - "$2" && echo yes; }
+check '画像を PR 専用の参照に、変更前・変更後の順の 2 コミットで置く' \
+  "$(same_image '~1' "$T/b/top.png") $(same_image '' "$T/changed/top.png") $(git -C "$REMOTE" rev-list --count refs/github-vrt/pr-5)" 'yes yes 2'
 check 'ブランチを作らない' "$(git -C "$REMOTE" for-each-ref refs/heads)" ''
 check '本文は、置いたコミットの画像を指す' \
-  "$(body | grep -oF "]($T/server/owner/repo/raw/$(stored)/01-" | wc -l | tr -d ' ') $(body | grep -c '(\./')" '2 0'
+  "$(contains "$(body)" "![変更前]($T/server/owner/repo/raw/$(stored '~1')/01.png)") $(contains "$(body)" "![変更後]($T/server/owner/repo/raw/$(stored)/01.png)") $(body | grep -c '(\./')" 'yes yes 0'
+check '比較を開くリンクは、変更後のコミットのその画像の差分を指す' \
+  "$(contains "$(body)" "<a href=\"$T/server/owner/repo/commit/$(stored)#diff-$(printf 01.png | shasum -a 256 | cut -d ' ' -f 1)\">比較を開く</a>")" yes
 check 'コミットの作者は github-actions[bot]' \
   "$(git -C "$REMOTE" log -1 --format=%an refs/github-vrt/pr-5)" 'github-actions[bot]'
 check '一時ディレクトリを残さない' "$(ls "$T/tmp")" ''
@@ -102,7 +105,7 @@ check '目印のコメントだけを番号で書き換え、新しく投稿し�
 FIRST="$(stored)"
 publish HEAD_SHA="$HEAD_OID" BASE_DIR="$T/changed" HEAD_DIR="$T/b" >/dev/null
 check '2 回目は前の画像を置き換え、本文も新しい画像を指す' \
-  "$([ "$(stored)" != "$FIRST" ] && echo yes) $(git -C "$REMOTE" rev-list --count refs/github-vrt/pr-5) $(contains "$(body)" "/raw/$(stored)/")" 'yes 1 yes'
+  "$([ "$(stored)" != "$FIRST" ] && echo yes) $(git -C "$REMOTE" rev-list --count refs/github-vrt/pr-5) $(contains "$(body)" "/raw/$(stored)/")" 'yes 2 yes'
 check '最後のコメントを書き換える機能は使わない' "$(contains "$(calls)" --edit-last)" no
 
 reset
@@ -156,6 +159,15 @@ check 'コメントを書き換えられなければ、ほかのコメントを�
 reset
 publish COLOR_THRESHOLD=1 >/dev/null
 check '色のしきい値を比較に渡す' "$? $(writes | wc -l | tr -d ' ')" '0 0'
+mkdir -p "$T/one"; cp "$T/b/top.png" "$T/one/"; image "$T/one/new.png" 9
+reset; publish HEAD_DIR="$T/one" >/dev/null
+check '追加だけなら、比較を開くリンクを出さずに変更後の画像を置く' \
+  "$? $(body | grep -c '比較を開く') $(contains "$(body)" "/raw/$(stored)/01.png)") $(git -C "$REMOTE" ls-tree --name-only "$(stored '~1')")" '0 0 yes '
+
+reset; publish BASE_DIR="$T/one" HEAD_DIR="$T/b" >/dev/null
+check '削除だけなら、変更前の画像を変更前のコミットから見せる' \
+  "$? $(body | grep -c '比較を開く') $(contains "$(body)" "/raw/$(stored '~1')/01.png)") $(git -C "$REMOTE" ls-tree --name-only "$(stored)")" '0 0 yes '
+
 reset; publish COLOR_THRESHOLD=x >/dev/null
 check '色のしきい値が不正なら、何も書き込まずに失敗する' "$([ $? -ne 0 ] && echo yes) $(writes | wc -l | tr -d ' ')" 'yes 0'
 

@@ -2678,7 +2678,7 @@ var launchBrowser = (destination) => new Promise((done, reject) => {
     reject(new Error(`\u30D6\u30E9\u30A6\u30B6\u3092\u958B\u304F\u30B3\u30DE\u30F3\u30C9\uFF08${command}\uFF09\u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08\u7D42\u4E86\u30B3\u30FC\u30C9 ${code}\uFF09`));
   });
 });
-var announce = async (id, retries = 2) => {
+var announce = async (id, retries = 4) => {
   await ensureServer();
   const reply = await requestControl("POST", "/announce", { id });
   if (reply?.status === 200) return reply;

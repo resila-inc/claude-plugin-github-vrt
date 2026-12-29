@@ -125,7 +125,7 @@ const launchBrowser = (destination: Destination) =>
     })
   })
 
-const announce = async (id: string, retries = 2): Promise<Reply> => {
+const announce = async (id: string, retries = 4): Promise<Reply> => {
   await ensureServer()
   const reply = await requestControl('POST', '/announce', { id })
   if (reply?.status === 200) return reply

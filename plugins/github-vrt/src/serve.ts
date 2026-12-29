@@ -1,16 +1,17 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import type { ListenOptions } from 'node:net'
+import { connect, type ListenOptions } from 'node:net'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { listRuns } from './list-runs.ts'
-import { serverStatus, socketPath, VERSION } from './open.ts'
+import { socketPath, VERSION } from './open.ts'
 import { renderDenied, renderPage, renderRedirect } from './page.ts'
 import { REPORT_FILE, RUN_ID, stateDir } from './run.ts'
 
 const PORTS = [47831, 47832, 47833, 47834, 47835]
-const PROBE_MS = 2000
+const STALE_CHECKS = 3
+const STALE_INTERVAL_MS = 50
 const TICKET_MS = 60 * 1000
 const HEARTBEAT_MS = 25 * 1000
 const MAX_STREAMS = 4
@@ -208,13 +209,6 @@ const listen = (server: Server, options: ListenOptions) =>
     })
   })
 
-const answersWithin = async (deadline: number): Promise<boolean> => {
-  if (await serverStatus()) return true
-  if (Date.now() > deadline) return false
-  await sleep(100)
-  return answersWithin(deadline)
-}
-
 /** 同じポートで待ち受ける IPv4 と IPv6 のサーバー。 */
 type LoopbackServers = { ipv4: Server; ipv6: Server }
 
@@ -233,19 +227,45 @@ const listenOnLoopback = async (servers: LoopbackServers, port: number) => {
   return false
 }
 
-/** 空いているポートを取る。同じ保存先のサーバーが動いていれば 'running' を返す。 */
-const claimPort = async (
-  servers: LoopbackServers,
-  [port, ...rest]: number[],
-  deadline = Date.now() + PROBE_MS,
-): Promise<number | 'running'> => {
+/** 空いているポートを取る。 */
+const claimPort = async (servers: LoopbackServers, [port, ...rest]: number[]): Promise<number> => {
   if (port === undefined) throw new Error('空いているポートがありません')
   if (await listenOnLoopback(servers, port)) return port
-  if (await answersWithin(deadline)) return 'running'
-  return claimPort(servers, rest, deadline)
+  return claimPort(servers, rest)
 }
 
-const inodeOf = (file: string) => statSync(file, { throwIfNoEntry: false })?.ino
+const identityOf = (file: string) => {
+  const stats = statSync(file, { throwIfNoEntry: false })
+  return stats && `${stats.ino}:${stats.birthtimeMs}:${stats.ctimeMs}`
+}
+
+const isRefused = (path: string) =>
+  new Promise<boolean>((done) => {
+    const client = connect({ path })
+    client.on('connect', () => {
+      client.destroy()
+      done(false)
+    })
+    client.on('error', (error: NodeJS.ErrnoException) => done(error.code === 'ECONNREFUSED'))
+  })
+
+/** 同じソケットが続けて接続を拒んだら、持ち主が終了しているとみなす。 */
+const isAbandoned = async (path: string, identity: string | undefined, checks = STALE_CHECKS): Promise<boolean> => {
+  if (checks === 0) return identityOf(path) === identity
+  if (!(await isRefused(path))) return false
+  await sleep(STALE_INTERVAL_MS)
+  return isAbandoned(path, identity, checks - 1)
+}
+
+/** 保存先ごとに 1 つのサーバーだけがソケットを取る。ほかのサーバーが持っていれば false。 */
+const claimSocket = async (server: Server, path: string): Promise<boolean> => {
+  if (await listen(server, { path })) return true
+  const identity = identityOf(path)
+  if (identity === undefined) return claimSocket(server, path)
+  if (!(await isAbandoned(path, identity))) return false
+  rmSync(path, { force: true })
+  return claimSocket(server, path)
+}
 
 async function main() {
   process.umask(0o077)
@@ -253,14 +273,13 @@ async function main() {
   mkdirSync(root, { recursive: true, mode: 0o700 })
   chmodSync(root, 0o700)
 
-  const servers = { ipv4: createServer(), ipv6: createServer() }
-  const port = await claimPort(servers, PORTS)
-  if (port === 'running' || (await serverStatus())) process.exit(0)
   const socket = socketPath()
-  rmSync(socket, { force: true })
   const control = createServer()
-  if (!(await listen(control, { path: socket }))) process.exit(0)
+  const starting = (_: IncomingMessage, response: ServerResponse) => send(response, 503)
+  control.on('request', starting)
+  if (!(await claimSocket(control, socket))) process.exit(0)
   chmodSync(socket, 0o600)
+  const identity = identityOf(socket)
 
   const removeTicketPages = () =>
     readdirSync(root)
@@ -268,9 +287,8 @@ async function main() {
       .forEach((name) => rmSync(join(root, name), { force: true }))
   removeTicketPages()
 
-  const inode = inodeOf(socket)
   const stop = () => {
-    if (inodeOf(socket) === inode) {
+    if (identityOf(socket) === identity) {
       removeTicketPages()
       rmSync(socket, { force: true })
     }
@@ -278,6 +296,11 @@ async function main() {
   }
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, stop)
 
+  const servers = { ipv4: createServer(), ipv6: createServer() }
+  const port = await claimPort(servers, PORTS).catch((error: Error) => {
+    rmSync(socket, { force: true })
+    throw error
+  })
   const viewer = new Viewer(root, port, stop)
   const fail = (response: ServerResponse) => (response.headersSent ? response.end() : send(response, 500))
   for (const server of Object.values(servers)) {
@@ -289,6 +312,7 @@ async function main() {
       }
     })
   }
+  control.off('request', starting)
   control.on('request', (request, response) => {
     viewer.handleControl(request, response).catch(() => fail(response))
   })

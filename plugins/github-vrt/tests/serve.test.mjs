@@ -123,6 +123,11 @@ const hostOf = (port) => hosts.get(port) ?? `github-vrt.localhost:${port}`
 const get = (port, url, { cookie, host = hostOf(port), method = 'GET' } = {}) =>
   http({ host: '127.0.0.1', port, path: url, method, headers: { Host: host, ...(cookie && { Cookie: cookie }) } })
 
+const serversOf = (state) =>
+  execFileSync('ps', ['axeww', '-o', 'command='], { encoding: 'utf8', maxBuffer: 1 << 28 })
+    .split('\n')
+    .filter((line) => line.includes('serve.mjs') && line.split(' ').includes(`GITHUB_VRT_STATE_DIR=${state}`))
+
 async function until(check, limit = 8000) {
   const deadline = Date.now() + limit
   while (!(await check())) {
@@ -251,6 +256,7 @@ describe('--save --open', () => {
     assert.equal(urls.length, 3)
     const { port } = await statusOf(state)
     assert.deepEqual(urls.map((url) => Number(new URL(url).port)), [port, port, port])
+    await until(() => serversOf(state).length === 1)
     for (const url of urls) await signIn(url)
   })
 
@@ -402,7 +408,7 @@ describe('サーバーの起動と終了', () => {
       await compare(state, { script: old })
       const results = await Promise.all([VRT, old, VRT, old, VRT, VRT].map((script) => compare(state, { script })))
       for (const result of results) assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
-      assert.equal((await statusOf(state)).version, version)
+      await until(() => serversOf(state).length === 1)
     }
   })
 
@@ -441,9 +447,7 @@ describe('サーバーの起動と終了', () => {
   test('起動した側の環境変数を、残り続けるサーバーに引き継がない', async () => {
     const state = stateOf()
     await compare(state, { env: { SAMPLE_CREDENTIAL: 'dummy-value' } })
-    const server = execFileSync('ps', ['axeww', '-o', 'command='], { encoding: 'utf8', maxBuffer: 1 << 28 })
-      .split('\n')
-      .find((line) => line.includes(SERVE) && line.includes(`GITHUB_VRT_STATE_DIR=${state}`))
+    const [server] = serversOf(state)
     assert.ok(server)
     assert.doesNotMatch(server, /SAMPLE_CREDENTIAL/)
   })

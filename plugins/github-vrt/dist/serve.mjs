@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'; const require = createRequire(impor
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync as readdirSync2, readFileSync as readFileSync2, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import { basename as basename2, join as join4, resolve as resolve2 } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -59,7 +60,6 @@ var savedAtOf = (entry) => "run" in entry ? entry.run.savedAt : "";
 var listRuns = () => directoriesIn(runsDir()).map(readEntry).sort((a, b) => Number("error" in a) - Number("error" in b) || savedAtOf(b).localeCompare(savedAtOf(a)));
 
 // src/open.ts
-import { request } from "node:http";
 import { join as join3, resolve } from "node:path";
 
 // .claude-plugin/plugin.json
@@ -79,22 +79,6 @@ var plugin_default = {
 // src/open.ts
 var VERSION = plugin_default.version;
 var socketPath = () => join3(resolve(stateDir()), "server.sock");
-var requestControl = (method, path, payload) => new Promise((done) => {
-  const client = request({ socketPath: socketPath(), method, path, agent: false, timeout: 2e3 }, (response) => {
-    const chunks = [];
-    response.on("data", (chunk) => chunks.push(chunk));
-    response.on("end", () => done({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString() }));
-    response.on("error", () => done(void 0));
-  });
-  client.on("timeout", () => client.destroy());
-  client.on("error", () => done(void 0));
-  client.on("close", () => done(void 0));
-  client.end(payload && JSON.stringify(payload));
-});
-var serverStatus = async () => {
-  const reply = await requestControl("GET", "/status");
-  return reply?.status === 200 ? JSON.parse(reply.body) : void 0;
-};
 
 // src/page.ts
 import { basename } from "node:path";
@@ -628,7 +612,8 @@ ${content}
 
 // src/serve.ts
 var PORTS = [47831, 47832, 47833, 47834, 47835];
-var PROBE_MS = 2e3;
+var STALE_CHECKS = 3;
+var STALE_INTERVAL_MS = 50;
 var TICKET_MS = 60 * 1e3;
 var HEARTBEAT_MS = 25 * 1e3;
 var MAX_STREAMS = 4;
@@ -660,9 +645,9 @@ var readReport = (dir) => {
     return void 0;
   }
 };
-var readBody = async (request2) => {
+var readBody = async (request) => {
   const chunks = [];
-  for await (const chunk of request2) chunks.push(chunk);
+  for await (const chunk of request) chunks.push(chunk);
   return Buffer.concat(chunks).toString();
 };
 var Viewer = class {
@@ -682,30 +667,30 @@ var Viewer = class {
     this.touch();
     setInterval(() => this.streams.forEach((stream) => stream.write(":\n\n")), HEARTBEAT_MS);
   }
-  handlePublic(request2, response) {
+  handlePublic(request, response) {
     this.touch();
-    if (request2.headers.host !== this.host) return sendHtml(response, 403, renderDenied);
-    if (request2.method !== "GET") return send(response, 405, { Allow: "GET" });
-    if (!request2.url?.startsWith("/")) return send(response, 404);
-    const url = new URL(`http://localhost${request2.url}`);
+    if (request.headers.host !== this.host) return sendHtml(response, 403, renderDenied);
+    if (request.method !== "GET") return send(response, 405, { Allow: "GET" });
+    if (!request.url?.startsWith("/")) return send(response, 404);
+    const url = new URL(`http://localhost${request.url}`);
     if (url.pathname === "/open") return this.open(url.searchParams, response);
-    if (!this.hasSession(request2)) return sendHtml(response, 403, renderDenied);
+    if (!this.hasSession(request)) return sendHtml(response, 403, renderDenied);
     if (url.pathname === "/events") return this.subscribe(response);
     if (url.pathname === "/") return this.showLatest(response);
     const [, id, report] = /^\/runs\/([^/]+)(\/report)?$/.exec(url.pathname) ?? [];
     if (!id) return send(response, 404);
     return report ? this.showReport(id, response) : this.showRun(id, response);
   }
-  async handleControl(request2, response) {
+  async handleControl(request, response) {
     this.touch();
-    const route = `${request2.method} ${request2.url}`;
+    const route = `${request.method} ${request.url}`;
     if (route === "GET /status") return sendJson(response, { version: VERSION, port: this.port });
     if (route === "POST /shutdown") {
       response.on("finish", this.stop);
       return send(response, 204);
     }
     if (route !== "POST /announce") return send(response, 404);
-    const { id } = JSON.parse(await readBody(request2));
+    const { id } = JSON.parse(await readBody(request));
     if (typeof id !== "string" || !RUN_ID.test(id)) return send(response, 400);
     return sendJson(response, this.announce(id));
   }
@@ -740,9 +725,9 @@ data: ${id}
     response.setHeader("Set-Cookie", `${COOKIE}=${this.session}; HttpOnly; SameSite=Strict; Path=/`);
     sendHtml(response, 200, () => renderRedirect(`/runs/${run}`));
   }
-  hasSession(request2) {
+  hasSession(request) {
     const expected = Buffer.from(`${COOKIE}=${this.session}`);
-    return (request2.headers.cookie ?? "").split(";").some((pair) => {
+    return (request.headers.cookie ?? "").split(";").some((pair) => {
       const given = Buffer.from(pair.trim());
       return given.length === expected.length && timingSafeEqual(given, expected);
     });
@@ -800,12 +785,6 @@ var listen = (server, options) => new Promise((done, reject) => {
     done(true);
   });
 });
-var answersWithin = async (deadline) => {
-  if (await serverStatus()) return true;
-  if (Date.now() > deadline) return false;
-  await sleep(100);
-  return answersWithin(deadline);
-};
 var listenIfSupported = (server, options) => listen(server, options).catch((error) => {
   if (error.code === "EADDRNOTAVAIL" || error.code === "EAFNOSUPPORT") return true;
   throw error;
@@ -817,50 +796,78 @@ var listenOnLoopback = async (servers, port) => {
   await close(servers.ipv4);
   return false;
 };
-var claimPort = async (servers, [port, ...rest], deadline = Date.now() + PROBE_MS) => {
+var claimPort = async (servers, [port, ...rest]) => {
   if (port === void 0) throw new Error("\u7A7A\u3044\u3066\u3044\u308B\u30DD\u30FC\u30C8\u304C\u3042\u308A\u307E\u305B\u3093");
   if (await listenOnLoopback(servers, port)) return port;
-  if (await answersWithin(deadline)) return "running";
-  return claimPort(servers, rest, deadline);
+  return claimPort(servers, rest);
 };
-var inodeOf = (file) => statSync(file, { throwIfNoEntry: false })?.ino;
+var identityOf = (file) => {
+  const stats = statSync(file, { throwIfNoEntry: false });
+  return stats && `${stats.ino}:${stats.birthtimeMs}:${stats.ctimeMs}`;
+};
+var isRefused = (path) => new Promise((done) => {
+  const client = connect({ path });
+  client.on("connect", () => {
+    client.destroy();
+    done(false);
+  });
+  client.on("error", (error) => done(error.code === "ECONNREFUSED"));
+});
+var isAbandoned = async (path, identity, checks = STALE_CHECKS) => {
+  if (checks === 0) return identityOf(path) === identity;
+  if (!await isRefused(path)) return false;
+  await sleep(STALE_INTERVAL_MS);
+  return isAbandoned(path, identity, checks - 1);
+};
+var claimSocket = async (server, path) => {
+  if (await listen(server, { path })) return true;
+  const identity = identityOf(path);
+  if (identity === void 0) return claimSocket(server, path);
+  if (!await isAbandoned(path, identity)) return false;
+  rmSync(path, { force: true });
+  return claimSocket(server, path);
+};
 async function main() {
   process.umask(63);
   const root = resolve2(stateDir());
   mkdirSync(root, { recursive: true, mode: 448 });
   chmodSync(root, 448);
-  const servers = { ipv4: createServer(), ipv6: createServer() };
-  const port = await claimPort(servers, PORTS);
-  if (port === "running" || await serverStatus()) process.exit(0);
   const socket = socketPath();
-  rmSync(socket, { force: true });
   const control = createServer();
-  if (!await listen(control, { path: socket })) process.exit(0);
+  const starting = (_, response) => send(response, 503);
+  control.on("request", starting);
+  if (!await claimSocket(control, socket)) process.exit(0);
   chmodSync(socket, 384);
+  const identity = identityOf(socket);
   const removeTicketPages = () => readdirSync2(root).filter((name) => TICKET_PAGE.test(name)).forEach((name) => rmSync(join4(root, name), { force: true }));
   removeTicketPages();
-  const inode = inodeOf(socket);
   const stop = () => {
-    if (inodeOf(socket) === inode) {
+    if (identityOf(socket) === identity) {
       removeTicketPages();
       rmSync(socket, { force: true });
     }
     process.exit(0);
   };
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stop);
+  const servers = { ipv4: createServer(), ipv6: createServer() };
+  const port = await claimPort(servers, PORTS).catch((error) => {
+    rmSync(socket, { force: true });
+    throw error;
+  });
   const viewer = new Viewer(root, port, stop);
   const fail = (response) => response.headersSent ? response.end() : send(response, 500);
   for (const server of Object.values(servers)) {
-    server.on("request", (request2, response) => {
+    server.on("request", (request, response) => {
       try {
-        viewer.handlePublic(request2, response);
+        viewer.handlePublic(request, response);
       } catch {
         fail(response);
       }
     });
   }
-  control.on("request", (request2, response) => {
-    viewer.handleControl(request2, response).catch(() => fail(response));
+  control.off("request", starting);
+  control.on("request", (request, response) => {
+    viewer.handleControl(request, response).catch(() => fail(response));
   });
 }
 await main();

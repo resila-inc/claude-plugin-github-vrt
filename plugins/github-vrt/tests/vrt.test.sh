@@ -57,7 +57,7 @@ check '変わらなかった画面の名前を示す' "$(node -e '
   const html = require("fs").readFileSync(process.argv[1], "utf8")
   console.log([...html.split("class=\"unchanged\"")[1].matchAll(/<li>([^<]+)/g)].map((m) => m[1]).join(" "))' "$T/out/report.html")" 'noise same'
 check '外部のファイルを参照しない' "$(grep -cE '(src|href)="?(https?:|images/)' "$T/out/report.html")" 0
-check '見出しをエスケープする' "$(contains "$HTML" '<h1>&lt;b&gt;見出し&lt;/b&gt;</h1>')" yes
+check '見出しをエスケープする' "$(contains "$HTML" '<h1 id="title">&lt;b&gt;見出し&lt;/b&gt;</h1>')" yes
 check '<title> もエスケープする' "$(contains "$HTML" '<title>&lt;b&gt;見出し&lt;/b&gt;</title>')" yes
 check '下限を 0 にすると揺らぎも変更に数える' "$(contains "$(compare "$T/b" "$T/h" --min-diff-pixels 0)" '変更 noise')" yes
 

@@ -102,6 +102,13 @@ const PICTURES: Record<ComparisonStatus, readonly { layer: 'base' | 'head'; capt
   unchanged: [],
 }
 
+const FLAT_RATIO = 3
+
+/** 左右に並べると縮みすぎる横長の画像。 */
+const isFlat = ({ width, height }: Comparison) => width / height >= FLAT_RATIO
+
+const labelOf = (name: string) => name.replaceAll('__', ' · ')
+
 const anchorOf = ({ key }: Comparison) => `image-${encodeURIComponent(key)}`
 
 const icon = (path: string) =>
@@ -135,9 +142,9 @@ const modeSwitch = (comparison: Comparison) => `
 ).join('')}</div>`
 
 const variant = (comparison: Comparison, images: Images) => `
-<div class="variant" id="${escapeHtml(anchorOf(comparison))}" tabindex="-1" data-key="${escapeHtml(comparison.key)}" data-status="${comparison.status}">
+<div class="variant${isFlat(comparison) ? ' flat' : ''}" id="${escapeHtml(anchorOf(comparison))}" tabindex="-1" data-key="${escapeHtml(comparison.key)}" data-status="${comparison.status}">
   <div class="variant-bar">
-    <p class="variant-name"><b>${escapeHtml(nameOf(comparison).size)}</b><span>${describeChange(comparison)}</span></p>
+    <p class="variant-name"><b>${escapeHtml(labelOf(nameOf(comparison).size))}</b><span>${describeChange(comparison)}</span></p>
     ${comparison.status === 'changed' ? modeSwitch(comparison) : ''}
   </div>
   <div class="pictures" style="--picture:${comparison.width}px">${PICTURES[comparison.status]
@@ -178,12 +185,13 @@ const NAV_TOGGLE = `
 const navState = (comparison: Comparison) => {
   if (comparison.status === 'added') return { text: '追加', attribute: ' class="added"' }
   if (comparison.status === 'removed') return { text: '削除', attribute: ' class="removed"' }
-  return { text: percent(comparison.diffRatio), attribute: '' }
+  const text = percent(comparison.diffRatio)
+  return { text, attribute: comparison.diffRatio < 0.01 ? ' hidden' : '' }
 }
 
 const navItem = (comparison: Comparison, label: string, images: Images) => {
   const { text, attribute } = navState(comparison)
-  return `<li data-status="${comparison.status}"><button aria-label="${escapeHtml(`${fullNameOf(comparison)} ${text}`)}" data-jump="${escapeHtml(anchorOf(comparison))}"><i><img style="width:${thumbnailWidth(comparison.width)}px" src="${images[`thumbnail/${comparison.key}`]}" alt=""></i><span class="nav-text"><b>${escapeHtml(label)}</b><span${attribute}>${text}</span></span></button></li>`
+  return `<li data-status="${comparison.status}"${isFlat(comparison) ? ' class="flat"' : ''}><button aria-label="${escapeHtml(`${fullNameOf(comparison)} ${text}`)}" data-jump="${escapeHtml(anchorOf(comparison))}"><i><img style="width:${thumbnailWidth(comparison.width)}px" src="${images[`thumbnail/${comparison.key}`]}" alt=""></i><span class="nav-text"><b>${escapeHtml(labelOf(label))}</b><span${attribute}>${text}</span></span></button></li>`
 }
 
 const navScreen = ({ name, variants }: Screen, images: Images) =>
@@ -272,7 +280,7 @@ const html = (
 <header>
   ${screens.length > 0 ? NAV_TOGGLE : ''}
   <div class="title">
-    <h1>${escapeHtml(title)}</h1>
+    <h1 id="title">${escapeHtml(title)}</h1>
     <div class="summary">
       <p>${summary(report)}${omitted > 0 ? `（表示の上限を超えた ${omitted} 枚は省略）` : ''} · ${createdAt(report)}</p>
       ${shown.length > 0 ? filterSwitch(shown) : ''}

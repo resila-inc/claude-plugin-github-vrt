@@ -29,120 +29,193 @@ const githubLinks = ({ identity, pullRequest, baseSha, headSha }: Run) => {
   return [...changes, { label: `コミット ${headSha.slice(0, 7)}`, href: `${repository}/commit/${headSha}` }]
 }
 
-const countsOf = ({ screens }: Run) =>
-  (
-    [
-      ['変更', 'changed'],
-      ['追加', 'added'],
-      ['削除', 'removed'],
-    ] as const
-  )
-    .map(([label, status]) => `${label} ${screens.filter((screen) => screen.status === status).length}`)
-    .join('・')
+const COUNTS = [
+  { status: 'changed', label: '変更' },
+  { status: 'added', label: '追加' },
+  { status: 'removed', label: '削除' },
+] as const
+
+const countsOf = ({ screens }: Run) => {
+  const counts = COUNTS.map(({ status, label }) => ({
+    status,
+    label,
+    count: screens.filter((screen) => screen.status === status).length,
+  })).filter(({ count }) => count > 0)
+  if (counts.length === 0) return '<span class="count">変更なし</span>'
+  return counts.map(({ status, label, count }) => `<span class="count ${status}">${label} ${count}</span>`).join('')
+}
 
 const placeOf = ({ repository, pullRequest, branch, headSha }: Run) =>
   `${repository} · ${pullRequest === undefined ? branch || headSha.slice(0, 7) : `PR #${pullRequest}`}`
 
+const savedAtOf = ({ savedAt }: Run) =>
+  `<time datetime="${escapeHtml(savedAt)}">${escapeHtml(new Date(savedAt).toLocaleString('ja-JP'))}</time>`
+
 const listItem = (entry: RunEntry, selected: string | undefined) => {
   const id = basename(entry.dir)
   if ('error' in entry) {
-    return `<li class="broken"><b>${escapeHtml(id)}</b><span>読めません: ${escapeHtml(entry.error)}</span></li>`
+    return `<li class="broken"><b>${escapeHtml(id)}</b><span class="sub">読めません: ${escapeHtml(entry.error)}</span></li>`
   }
   const { run } = entry
   return `<li><a href="/runs/${encodeURIComponent(id)}" data-id="${escapeHtml(id)}"${id === selected ? ' aria-current="page"' : ''}>
-<span class="sub place" title="${escapeHtml(placeOf(run))}">${escapeHtml(placeOf(run))}</span>
 <b>${escapeHtml(run.title)}</b>
-<span class="sub">${countsOf(run)}</span>
-<time class="sub" datetime="${escapeHtml(run.savedAt)}">${escapeHtml(new Date(run.savedAt).toLocaleString('ja-JP'))}</time>
-<span class="badge" hidden>新着</span>
+<span class="sub place">${escapeHtml(placeOf(run))}</span>
+<span class="sub meta">${countsOf(run)}${savedAtOf(run)}<span class="badge" hidden>新着</span></span>
 </a></li>`
 }
+
+const icon = (path: string) =>
+  `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`
+
+const CHEVRON = icon('<path d="m4 6 4 4 4-4"/>')
+const EXTERNAL = icon('<path d="M6 3.5H3.5v9h9V10M9 3h4v4M13 3 7.5 8.5"/>')
+const CLOSE = icon('<path d="m4 4 8 8M12 4l-8 8"/>')
 
 const STYLE = `${THEME}
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
   display: flex;
+  flex-direction: column;
   height: 100dvh;
   margin: 0;
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.6 ui-sans-serif, system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  font: 14px/1.5 ui-sans-serif, system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif;
 }
-h1, p { margin: 0; }
+h1, p { margin: 0; font: inherit; }
+button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 a { color: var(--accent); }
+svg { display: block; flex: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-nav { flex: none; width: 260px; overflow: auto; border-right: 1px solid var(--line); background: var(--bg); }
-nav ul { margin: 0; padding: 8px; list-style: none; }
-nav a, .broken { display: grid; padding: 8px; border-radius: 6px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
-.place, h1 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-nav a:hover { background: var(--well); }
-nav a[aria-current] { background: var(--well); box-shadow: inset 3px 0 0 var(--accent); }
-.sub, .broken span { color: var(--muted); font-size: 12px; }
-.badge { justify-self: start; padding: 0 8px; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); font-size: 12px; }
-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
-header div { display: flex; flex-wrap: wrap; gap: 0 20px; align-items: baseline; min-width: 0; }
-h1 { font-size: 15px; overflow-wrap: anywhere; }
-.links { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 14px; }
-button { flex: none; padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
-#status { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 0 16px; background: var(--well); overflow-wrap: anywhere; }
-#status:not(:empty) { padding-block: 8px; }
+.sub { color: var(--muted); font-size: 12px; }
+.meta { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center; }
+time { font-variant-numeric: tabular-nums; }
+.count::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--muted); }
+.count.changed::before { background: var(--changed); }
+.count.added::before { background: var(--added); }
+.count.removed::before { background: var(--removed); }
+
+header { display: flex; flex: none; gap: 8px 24px; align-items: center; justify-content: space-between; padding: 8px 16px 8px 8px; border-bottom: 1px solid var(--line); }
+h1 { min-width: 0; }
+.switch { display: flex; gap: 12px; align-items: center; max-width: 100%; padding: 4px 8px 4px 12px; border-radius: 8px; text-align: left; }
+.switch:hover, .switch[aria-expanded="true"] { background: var(--well); }
+.switch > span { display: grid; min-width: 0; }
+.switch b, .switch .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switch b { font-size: 16px; }
+.switch .meta { display: block; }
+.switch .meta > * + * { margin-left: 12px; }
+.switch svg { color: var(--muted); }
+#new-count { flex: none; padding: 0 8px; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 12px; font-weight: 600; }
+.links { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
+.links a { display: flex; gap: 6px; align-items: center; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; }
+.links a:hover { background: var(--well); }
+.links svg { width: 14px; height: 14px; color: var(--muted); }
+
+#runs {
+  position: fixed;
+  z-index: 2;
+  top: calc(var(--top, 64px) + 4px);
+  left: 8px;
+  width: min(480px, calc(100vw - 16px));
+  max-height: min(640px, calc(100dvh - var(--top, 64px) - 16px));
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 0.24);
+}
+#runs ul { margin: 0; padding: 8px; list-style: none; }
+#runs a, .broken { display: grid; padding: 8px 12px; border-radius: 8px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+#runs a:hover, #runs a[aria-current] { background: var(--well); }
+#runs a[aria-current] b { color: var(--accent); }
+.badge { color: var(--accent); font-weight: 600; }
+.backdrop { position: fixed; z-index: 1; inset: 0; }
+
+main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
-.notice { padding: 16px 16px 0; }
-p.notice { color: var(--muted); }
-body.nav-closed nav { display: none; }
-.backdrop { display: none; }
+.notice { padding: 24px 24px 0; }
+h1.notice { font-size: 16px; font-weight: 600; }
+p.notice { max-width: 640px; color: var(--muted); }
+.toast {
+  position: fixed;
+  z-index: 1;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  gap: 12px;
+  align-items: start;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 12px 12px 12px 16px;
+  border-radius: 12px;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.24);
+  overflow-wrap: anywhere;
+}
+.toast:not(:has(#status > *)) { display: none; }
+#status { display: grid; gap: 4px; min-width: 0; }
+.toast a { color: inherit; font-weight: 600; }
+.toast button { padding: 4px; border-radius: 4px; }
+.toast :focus-visible { outline-color: currentColor; }
 @media (max-width: 799.98px) {
-  nav { position: fixed; z-index: 1; top: var(--top, 56px); bottom: 0; left: 0; display: none; width: min(300px, 85vw); box-shadow: 0 12px 32px rgb(0 0 0 / 0.24); }
-  body.nav-open nav { display: block; }
-  body.nav-open .backdrop { position: fixed; top: var(--top, 56px); right: 0; bottom: 0; left: 0; display: block; }
-  .links a, #status a { padding-block: 8px; }
+  header { flex-direction: column; align-items: stretch; padding: 8px; }
+  .links { gap: 4px; padding: 0 4px; }
+  .links a { gap: 4px; padding-inline: 8px; font-size: 12px; }
+  .switch { width: 100%; }
+  .switch > span { flex: 1; }
 }
 `
 
 const SCRIPT = `
 const list = document.getElementById('run-list')
 const status = document.getElementById('status')
-const toggle = document.querySelector('button')
-const nav = document.querySelector('nav')
-const narrow = matchMedia('(max-width: 799.98px)')
-const NAV_KEY = 'github-vrt:nav'
+const toggle = document.querySelector('.switch')
+const nav = document.getElementById('runs')
+const backdrop = document.querySelector('.backdrop')
+const newCount = document.getElementById('new-count')
 const NEW_KEY = 'github-vrt:new'
 const baseTitle = document.title
 const current = document.querySelector('iframe') ? location.pathname.split('/')[2] : undefined
 
-const revealCurrent = () => list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
-const syncNav = () => toggle.setAttribute('aria-expanded', String(getComputedStyle(nav).display !== 'none'))
-const setNav = (open) => {
-  document.body.classList.toggle('nav-open', open && narrow.matches)
-  document.body.classList.toggle('nav-closed', !open && !narrow.matches)
-  syncNav()
-  if (open) revealCurrent()
+const setOpen = (open) => {
+  nav.hidden = !open
+  backdrop.hidden = !open
+  toggle.setAttribute('aria-expanded', String(open))
+  if (open) list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
 }
-const restoreNav = () => {
-  setNav(!narrow.matches && localStorage.getItem(NAV_KEY) !== 'closed')
-}
-restoreNav()
-narrow.addEventListener('change', restoreNav)
-const header = document.querySelector('header')
-const measure = new ResizeObserver(() => {
-  document.documentElement.style.setProperty('--top', header.offsetHeight + status.offsetHeight + 'px')
-})
-measure.observe(header)
-measure.observe(status)
-document.querySelector('.backdrop').addEventListener('click', () => setNav(false))
-toggle.addEventListener('click', () => {
-  const open = toggle.getAttribute('aria-expanded') !== 'true'
-  if (!narrow.matches) localStorage.setItem(NAV_KEY, open ? 'open' : 'closed')
-  setNav(open)
-})
+toggle.addEventListener('click', () => setOpen(nav.hidden))
+backdrop.addEventListener('click', () => setOpen(false))
 addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || !narrow.matches || !document.body.classList.contains('nav-open')) return
-  setNav(false)
+  if (event.key !== 'Escape' || nav.hidden) return
+  setOpen(false)
   toggle.focus()
 })
+const header = document.querySelector('header')
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--top', header.offsetHeight + 'px')
+}).observe(header)
+document.querySelector('.toast button').addEventListener('click', () => {
+  status.replaceChildren()
+  toggle.focus()
+})
+
+const UNITS = [['day', 86400], ['hour', 3600], ['minute', 60]]
+const relative = new Intl.RelativeTimeFormat('ja-JP', { numeric: 'auto' })
+const describeTime = (date) => {
+  const seconds = (Date.now() - date) / 1000
+  const [unit, size] = UNITS.find(([, length]) => seconds >= length) ?? []
+  return unit ? relative.format(-Math.floor(seconds / size), unit) : 'たった今'
+}
+const showTimes = () => {
+  for (const time of document.querySelectorAll('time')) {
+    const date = new Date(time.dateTime)
+    time.textContent = describeTime(date)
+    time.title = date.toLocaleString('ja-JP')
+  }
+}
+setInterval(showTimes, 60000)
 
 const fresh = new Set(JSON.parse(sessionStorage.getItem(NEW_KEY) ?? '[]'))
 const linkOf = (id) => [...list.querySelectorAll('a')].find((link) => link.dataset.id === id)
@@ -152,12 +225,12 @@ const decorate = () => {
     link.querySelector('.badge').hidden = !fresh.has(link.dataset.id)
     if (link.dataset.id === current) link.setAttribute('aria-current', 'page')
     if (link.dataset.id !== current) link.removeAttribute('aria-current')
-    const time = link.querySelector('time')
-    const date = new Date(time.dateTime)
-    time.textContent = date.toLocaleString('ja-JP')
   }
+  showTimes()
   const count = [...fresh].filter(linkOf).length
   document.title = count > 0 ? '(' + count + ') ' + baseTitle : baseTitle
+  newCount.hidden = count === 0
+  newCount.textContent = '新着 ' + count
 }
 
 const remember = () => sessionStorage.setItem(NEW_KEY, JSON.stringify([...fresh]))
@@ -208,9 +281,21 @@ source.addEventListener('retire', () => {
   source.close()
   status.append(textElement('span', '開いている画面が多いため、この画面の自動更新を止めました。再読み込みすると再開します'))
 })
+const connection = { timer: undefined }
+const reportLost = () => {
+  source.close()
+  status.append(textElement('span', '一覧画面のサーバーが止まったか入れ替わったため、この画面は更新されません。次の比較で新しいタブが開きます'))
+}
+source.addEventListener('open', () => {
+  clearTimeout(connection.timer)
+  connection.timer = undefined
+})
 source.addEventListener('error', () => {
-  if (source.readyState !== EventSource.CLOSED) return
-  status.append(textElement('span', '一覧画面のサーバーが入れ替わったため、この画面は更新されません。次の比較で新しいタブが開きます'))
+  if (source.readyState === EventSource.CLOSED) {
+    clearTimeout(connection.timer)
+    return reportLost()
+  }
+  connection.timer ??= setTimeout(reportLost, 10000)
 })
 `
 
@@ -258,11 +343,11 @@ export const renderPage = ({ entries, nonce, selected, notice }: PageInput) => {
   const title = selected?.run.title ?? 'VRT'
   const links = selected
     ? githubLinks(selected.run)
-        .map(({ label, href }) => `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>`)
+        .map(({ label, href }) => `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(label)}${EXTERNAL}</a>`)
         .join('')
     : ''
   const content = id
-    ? `<iframe src="/runs/${id}/report" sandbox="allow-scripts" title="${escapeHtml(`${title} の比較レポート`)}"></iframe>`
+    ? `<iframe src="/runs/${id}/report#title" sandbox="allow-scripts" title="${escapeHtml(`${title} の比較レポート`)}"></iframe>`
     : `<p class="notice">${escapeHtml(notice ?? '')}</p>`
   if (entries.length === 0) {
     return shell(
@@ -275,20 +360,23 @@ ${content}
 <script nonce="${nonce}">${EMPTY_SCRIPT}</script>`,
     )
   }
-  const heading = selected ? placeOf(selected.run) : title
+  const details = selected
+    ? `<span class="sub meta"><span>${escapeHtml(placeOf(selected.run))}</span>${countsOf(selected.run)}${savedAtOf(selected.run)}</span>`
+    : ''
+  const heading = selected ? title : '比較を選ぶ'
   return shell(
     nonce,
     title,
-    `<nav id="runs" aria-label="比較の一覧"><ul id="run-list">${entries.map((entry) => listItem(entry, id)).join('')}</ul></nav>
-<main>
-<header>
-<button type="button" aria-controls="runs" aria-expanded="true">一覧</button>
-<div><h1 title="${escapeHtml(heading)}">${escapeHtml(heading)}</h1><p class="links">${links}</p></div>
+    `<header>
+<h1><button type="button" class="switch" aria-controls="runs" aria-expanded="false" title="${escapeHtml(heading)}">
+<span><b>${escapeHtml(heading)}</b>${details}</span><span id="new-count" hidden></span>${CHEVRON}
+</button></h1>
+<p class="links">${links}</p>
 </header>
-<p id="status" role="status"></p>
-${content}
-</main>
-<div class="backdrop"></div>
+<nav id="runs" aria-label="比較の一覧" hidden><ul id="run-list">${entries.map((entry) => listItem(entry, id)).join('')}</ul></nav>
+<div class="backdrop" hidden></div>
+<main>${content}</main>
+<div class="toast"><div id="status" role="status"></div><button type="button" aria-label="通知を閉じる">${CLOSE}</button></div>
 <script nonce="${nonce}">${SCRIPT}</script>`,
   )
 }

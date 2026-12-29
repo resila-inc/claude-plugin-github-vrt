@@ -186,7 +186,7 @@ function subscribe({ port, cookie }) {
 }
 
 const linksIn = (body) => [...body.matchAll(/<a href="\/runs\/([^"]+)"/g)].map((match) => match[1])
-const externalLinksIn = (body) => [...body.matchAll(/<a href="(https:[^"]+)" target="_blank" rel="noreferrer">([^<]+)</g)].map((match) => [match[2], match[1]])
+const externalLinksIn = (body) => [...body.matchAll(/<a href="(https:[^"]+)" target="_blank" rel="noreferrer">([^<]+)<svg/g)].map((match) => [match[2], match[1]])
 
 afterEach(async () => {
   closers.splice(0).forEach((close) => close())
@@ -218,7 +218,7 @@ describe('--save --open', () => {
     const page = await get(port, `/runs/${result.id}`, { cookie })
     assert.equal(page.status, 200)
     assert.match(page.headers['content-security-policy'], /^default-src 'none'; style-src 'nonce-[^']+'; script-src 'nonce-[^']+'; frame-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'$/)
-    assert.match(page.body, new RegExp(`<iframe src="/runs/${result.id}/report" sandbox="allow-scripts" title="VRT の比較レポート">`))
+    assert.match(page.body, new RegExp(`<iframe src="/runs/${result.id}/report#title" sandbox="allow-scripts" title="VRT の比較レポート">`))
 
     const report = await get(port, `/runs/${result.id}/report`, { cookie })
     assert.equal(report.status, 200)

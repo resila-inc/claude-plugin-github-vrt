@@ -473,6 +473,18 @@ describe('ローカルの一覧画面', () => {
       client.end()
     })
 
+  const signIn = async (id) => {
+    const context = await shared.browser.newContext()
+    const page = await context.newPage()
+    await page.goto(`file://${readFileSync(log, 'utf8').trim().split('\n').at(-1)}`)
+    await page.waitForURL(`**/runs/${id}`)
+    await page.locator('iframe').waitFor()
+    shared.cookies = await context.cookies()
+    shared.base = new URL(page.url()).origin
+    await context.close()
+    shared.url = `${shared.base}/runs/${id}`
+  }
+
   const openViewer = async (width, height = 900) => {
     const context = await shared.browser.newContext({ viewport: { width, height } })
     await context.addCookies(shared.cookies)
@@ -491,27 +503,20 @@ describe('ローカルの一覧画面', () => {
 
   before(async () => {
     for (const [side, shade] of [['base', 255], ['head', 0]]) {
-      const png = new PNG({ width: 200, height: 200 })
-      png.data.fill(shade)
       mkdirSync(join(root, side))
-      writeFileSync(join(root, side, 'home.png'), PNG.sync.write(png))
+      for (const [name, width, height] of [['home', 200, 200], ['bar', 800, 80]]) {
+        const png = new PNG({ width, height })
+        png.data.fill(shade)
+        writeFileSync(join(root, side, `${name}.png`), PNG.sync.write(png))
+      }
     }
     writeFileSync(browserCommand, `#!/bin/sh\necho "$1" >> '${log}'\n`)
-    const openedPage = () => readFileSync(log, 'utf8').trim().split('\n').at(-1)
     chmodSync(browserCommand, 0o755)
     shared.first = repository('first')
     shared.second = repository('second')
     shared.id = publish(shared.first, '最初の比較')
     shared.browser = await chromium.launch()
-    const context = await shared.browser.newContext()
-    const page = await context.newPage()
-    await page.goto(`file://${openedPage()}`)
-    await page.waitForURL(`**/runs/${shared.id}`)
-    await page.locator('iframe').waitFor()
-    shared.cookies = await context.cookies()
-    shared.base = new URL(page.url()).origin
-    await context.close()
-    shared.url = `${shared.base}/runs/${shared.id}`
+    await signIn(shared.id)
   })
   after(async () => {
     await shared.browser?.close()
@@ -523,7 +528,7 @@ describe('ローカルの一覧画面', () => {
     const { context, page, problems } = await openViewer(1440)
     const frame = page.frameLocator('iframe')
     await frame.locator('html.ready').waitFor()
-    await frame.getByRole('radio', { name: '差分のみ' }).check()
+    await frame.getByRole('radio', { name: '差分のみ' }).first().check()
     assert.equal(await frame.locator('.diff:visible').count(), 1)
     const size = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
     assert.deepEqual(size, [1440, 900])
@@ -531,13 +536,40 @@ describe('ローカルの一覧画面', () => {
     await context.close()
   })
 
-  it('広い幅で隠した一覧は、開き直しても隠れたまま', async () => {
+  it('一覧のメニューは閉じた状態で始まり、外を押すか Esc で閉じる', async () => {
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      const { context, page } = await openViewer(width, height)
+      const nav = page.locator('#runs')
+      const toggle = page.locator('.switch')
+      const state = async () => [
+        await nav.isVisible(),
+        await toggle.getAttribute('aria-expanded'),
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ]
+      assert.deepEqual(await state(), [false, 'false', width])
+      await toggle.click()
+      assert.deepEqual(await state(), [true, 'true', width])
+      await page.keyboard.press('Escape')
+      assert.equal(await nav.isVisible(), false)
+      assert.equal(await toggle.evaluate((node) => node === document.activeElement), true)
+      await toggle.click()
+      await page.mouse.click(width - 5, height - 5)
+      assert.equal(await nav.isVisible(), false)
+      await context.close()
+    }
+  })
+
+  it('枠の中のレポートは題名を重ねて出さず、横長の画像を上下に並べる', async () => {
     const { context, page } = await openViewer(1440)
-    const toggle = page.getByRole('button', { name: '一覧' })
-    assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
-    await toggle.click()
-    await page.reload()
-    assert.deepEqual([await page.locator('nav').isVisible(), await toggle.getAttribute('aria-expanded')], [false, 'false'])
+    const frame = page.frameLocator('iframe')
+    await frame.locator('html.ready').waitFor()
+    assert.equal(await page.locator('h1').count(), 1)
+    assert.equal(await frame.locator('h1').isVisible(), false)
+    const gap = await frame.locator('#nav').evaluate((nav) => nav.getBoundingClientRect().top - document.querySelector('header').getBoundingClientRect().bottom)
+    assert.equal(gap, 0)
+    const [before, after] = await frame.locator('.flat figure').evaluateAll((all) => all.map((node) => node.getBoundingClientRect().toJSON()))
+    assert.equal(before.left, after.left)
+    assert.ok(after.top >= before.bottom)
     await context.close()
   })
 
@@ -548,21 +580,21 @@ describe('ローカルの一覧画面', () => {
     await status.getByText('新しい比較: 次の比較').waitFor()
     assert.equal(await page.title(), '(1) 最初の比較')
     assert.equal(await page.locator('#run-list a').count(), 2)
-    assert.equal(await page.locator('.badge:visible').count(), 1)
+    assert.equal(await page.locator('#new-count').textContent(), '新着 1')
     assert.equal(page.url(), shared.url)
-    assert.equal(await page.locator('iframe').getAttribute('src'), `/runs/${shared.id}/report`)
+    assert.equal(await page.locator('iframe').getAttribute('src'), `/runs/${shared.id}/report#title`)
     assert.equal(await page.locator('[aria-current=page]').getAttribute('data-id'), shared.id)
 
     await status.getByRole('link', { name: '開く' }).click()
     await page.waitForURL(`${shared.base}/runs/${id}`)
     assert.equal(await page.title(), '次の比較')
-    assert.equal(await page.locator('.badge:visible').count(), 0)
+    assert.equal(await page.locator('#new-count').isVisible(), false)
 
     await page.waitForLoadState('load')
     await page.waitForTimeout(500)
     publish(shared.second, '撮り直し')
     await status.getByText('この比較は一覧から消えました').waitFor()
-    assert.equal(await page.locator('iframe').getAttribute('src'), `/runs/${id}/report`)
+    assert.equal(await page.locator('iframe').getAttribute('src'), `/runs/${id}/report#title`)
     assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 1)
     assert.deepEqual(problems, [])
     await context.close()
@@ -578,12 +610,13 @@ describe('ローカルの一覧画面', () => {
     })
     await page.goto(shared.url)
     await page.getByRole('status').getByText('新しい比較: 接続前の比較').waitFor({ timeout: 5000 })
-    assert.equal(await page.locator('.badge:visible').count(), 1)
+    assert.equal(await page.locator('#new-count').isVisible(), true)
     await context.close()
   })
 
   it('新着で一覧が入れ替わっても、選んでいるリンクのフォーカスを保つ', async () => {
     const { context, page } = await openViewer(1440)
+    await page.locator('.switch').click()
     await page.locator(`#run-list a[data-id="${shared.id}"]`).focus()
     publish(shared.second, 'フォーカス中の比較')
     await page.getByRole('status').getByText('新しい比較: フォーカス中の比較').waitFor()
@@ -595,9 +628,9 @@ describe('ローカルの一覧画面', () => {
     for (const number of Array(15).keys()) publish(repository(`many-${number}`), `比較 ${number}`)
     for (const [width, height] of [[1440, 900], [390, 844]]) {
       const { context, page } = await openViewer(width, height)
-      if (width === 390) await page.getByRole('button', { name: '一覧' }).click()
+      await page.locator('.switch').click()
       const isInside = await page.evaluate(() => {
-        const [nav, link] = ['nav', '#run-list [aria-current]'].map((name) => document.querySelector(name).getBoundingClientRect())
+        const [nav, link] = ['#runs', '#run-list [aria-current]'].map((name) => document.querySelector(name).getBoundingClientRect())
         return link.top >= nav.top && link.bottom <= nav.bottom + 1
       })
       assert.equal(isInside, true, String(width))
@@ -630,28 +663,20 @@ describe('ローカルの一覧画面', () => {
     other.close()
   })
 
-  it('390px では一覧が閉じていて、開閉でき、横スクロールが出ない', async () => {
-    const { context, page } = await openViewer(390, 844)
-    const nav = page.locator('nav')
-    const toggle = page.getByRole('button', { name: '一覧' })
-    const width = () => page.evaluate(() => document.documentElement.scrollWidth)
-    assert.deepEqual([await nav.isVisible(), await toggle.getAttribute('aria-expanded'), await width()], [false, 'false', 390])
-    await toggle.click()
-    assert.deepEqual([await nav.isVisible(), await toggle.getAttribute('aria-expanded'), await width()], [true, 'true', 390])
-    await page.keyboard.press('Escape')
-    assert.equal(await nav.isVisible(), false)
-    assert.equal(await toggle.evaluate((node) => node === document.activeElement), true)
-    await toggle.click()
-    await page.mouse.click(370, 600)
-    assert.equal(await nav.isVisible(), false)
-    await context.close()
-  })
-
   it('サーバーが入れ替わったら、古い画面にその旨を出す', async () => {
     const { context, page } = await openViewer(1440)
     await control('POST', '/shutdown')
-    publish(shared.second, '入れ替え後の比較')
-    await page.getByRole('status').getByText('サーバーが入れ替わったため').waitFor({ timeout: 10000 })
+    const id = publish(shared.second, '入れ替え後の比較')
+    await signIn(id)
+    await page.getByRole('status').getByText('サーバーが止まったか入れ替わったため').waitFor({ timeout: 15000 })
+    assert.equal(await page.getByRole('status').getByText('サーバーが止まったか').count(), 1)
+    await context.close()
+  })
+
+  it('サーバーが止まったままでも、古い画面にその旨を出す', async () => {
+    const { context, page } = await openViewer(1440)
+    await control('POST', '/shutdown')
+    await page.getByRole('status').getByText('サーバーが止まったか入れ替わったため').waitFor({ timeout: 15000 })
     await context.close()
   })
 })

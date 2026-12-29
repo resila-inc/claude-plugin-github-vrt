@@ -51,11 +51,11 @@ image(path.join(head, 'new.png'), 12)
 
 const main = repository('https://example.com/owner/name.git')
 
-function compare(state, { repo = main, save = true, args = [], nodeArgs = [] } = {}) {
+function compare(state, { repo = main, save = true, args = [], nodeArgs = [], extraEnv = {} } = {}) {
   const out = path.join(temp(), 'report.html')
   const saveArgs = save ? ['--save', '--base-sha', repo.baseSha, '--head-sha', repo.headSha, '--repo-dir', repo.dir] : []
   const result = spawnSync('node', [...nodeArgs, SCRIPT, '--base', base, '--head', head, '--out', out, ...saveArgs, ...args], {
-    env: { ...env, GITHUB_VRT_STATE_DIR: state },
+    env: { ...env, GITHUB_VRT_STATE_DIR: state, ...extraEnv },
     encoding: 'utf8',
   })
   return { ...result, out, saved: result.stdout.match(/^保存: (.+)$/m)?.[1] }
@@ -216,6 +216,13 @@ describe('--save', () => {
     const result = compare(temp(), { repo: { ...main, dir: temp() } })
     assert.equal(result.status, 0)
     assert.match(result.stderr, /保存に失敗: Git リポジトリではありません.*--repo-dir/)
+  })
+
+  test('リポジトリの所有者が違うときは、git の示す理由と対処をそのまま出す', () => {
+    const result = compare(temp(), { extraEnv: { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' } })
+    assert.equal(result.status, 0)
+    assert.match(result.stderr, /保存に失敗: [\s\S]*dubious ownership[\s\S]*safe\.directory/)
+    assert.doesNotMatch(result.stderr, /Git リポジトリではありません/)
   })
 
   test('ブランチから切り離した状態の保存どうしは消し合わない', () => {

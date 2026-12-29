@@ -3327,8 +3327,9 @@ async function saveRun(input) {
   return destination;
 }
 async function readGit(repoDir) {
-  const git = async (...args) => (await promisify(execFile)("git", ["-C", repoDir, ...args])).stdout.trim();
+  const git = async (...args) => (await promisify(execFile)("git", ["-C", repoDir, ...args], { env: { ...process.env, LC_ALL: "C" } })).stdout.trim();
   const gitDir = await git("rev-parse", "--path-format=absolute", "--git-common-dir").catch((error) => {
+    if (!error.stderr?.includes("not a git repository")) throw error;
     throw new Error(
       `Git \u30EA\u30DD\u30B8\u30C8\u30EA\u3067\u306F\u3042\u308A\u307E\u305B\u3093\uFF08${repoDir}\uFF09\u3002--repo-dir \u3067\u5BFE\u8C61\u306E\u30EA\u30DD\u30B8\u30C8\u30EA\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u6BD4\u8F03\u306F\u6210\u529F\u3057\u3066\u3044\u307E\u3059`,
       { cause: error }

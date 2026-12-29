@@ -58,8 +58,11 @@ export async function saveRun(input: SaveRunInput) {
 
 async function readGit(repoDir: string) {
   const git = async (...args: string[]) =>
-    (await promisify(execFile)('git', ['-C', repoDir, ...args])).stdout.trim()
-  const gitDir = await git('rev-parse', '--path-format=absolute', '--git-common-dir').catch((error: unknown) => {
+    (
+      await promisify(execFile)('git', ['-C', repoDir, ...args], { env: { ...process.env, LC_ALL: 'C' } })
+    ).stdout.trim()
+  const gitDir = await git('rev-parse', '--path-format=absolute', '--git-common-dir').catch((error: Error & { stderr?: string }) => {
+    if (!error.stderr?.includes('not a git repository')) throw error
     throw new Error(
       `Git リポジトリではありません（${repoDir}）。--repo-dir で対象のリポジトリを指定してください。比較は成功しています`,
       { cause: error },

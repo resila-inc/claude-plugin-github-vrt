@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
@@ -33,11 +33,16 @@ const automated = repository('automated', {
   'src/Top.tsx': '',
   '.github/workflows/vrt.yml': '- uses: resila-inc/claude-plugin-github-vrt@0123456',
 })
+const japanese = repository('japanese', { 'src/画面.tsx': '' })
+const unreadable = repository('unreadable', { 'src/Top.tsx': '' })
+mkdirSync(path.join(unreadable, '.github/workflows/directory.yml'), { recursive: true })
+symlinkSync('missing', path.join(unreadable, '.github/workflows/broken.yml'))
 
 function run(command, { cwd = screen, ...rest } = {}) {
   const { status, stdout, stderr } = spawnSync('node', [HOOK], {
     input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd, ...rest }),
     encoding: 'utf8',
+    timeout: 5000,
   })
   assert.equal(status, 0, stderr)
   return stdout === '' ? null : JSON.parse(stdout).hookSpecificOutput.additionalContext
@@ -50,6 +55,15 @@ for (const command of [
   'git add -A && git commit -m x && git push',
   'GH_TOKEN=x gh pr create --fill',
   'npm test\ngit push origin HEAD',
+  'gh pr create -d --fill',
+  'gh pr new --fill',
+  'gh -R owner/repo pr create --fill',
+  'gh pr create --title "add -n; option" --body "use --tags --help here"',
+  'GH_TOKEN=$(gh auth token) gh pr create --fill',
+  'git push origin HEAD --tags',
+  'git --no-pager -c a=b push 2>&1 | tail -3',
+  'if true; then git push; fi',
+  `git commit -m "$(cat <<'EOF'\nfix: don't use "x\nEOF\n)" && git push`,
 ]) {
   test(`画面のファイルが変わっていれば知らせる: ${JSON.stringify(command)}`, () => {
     assert.match(run(command), /github-vrt:compare/)
@@ -65,11 +79,38 @@ for (const command of [
   'git push origin --delete feature/x',
   'git push --tags',
   'git push --dry-run',
+  'git push origin :refs/github-vrt/pr-5',
+  'gh pr create --web',
+  "cat > notes.md <<'EOF'\ngit push\nEOF",
+  'grep -E "(git push|x)" README.md',
 ]) {
   test(`PR を作りも更新もしないコマンドでは知らせない: ${JSON.stringify(command)}`, () => {
     assert.equal(run(command), null)
   })
 }
+
+test('push の後に PR も作っていれば、PR の作成として伝える', () => {
+  assert.match(run('git push && gh pr create --fill'), /PR を作った/)
+})
+
+test('日本語のファイル名の画面でも知らせる', () => {
+  assert.match(run('git push', { cwd: japanese }), /github-vrt:compare/)
+})
+
+test('ワークフローの置き場に読めないものがあっても、失敗せずに判断する', () => {
+  assert.match(run('git push', { cwd: unreadable }), /github-vrt:compare/)
+})
+
+test('引用符や改行が並ぶ長いコマンドでも、すぐ終わる', () => {
+  const started = performance.now()
+  run(`git ${'-C "a" '.repeat(5000)}x`)
+  run('\n'.repeat(100000))
+  run(`git commit -m "${'a '.repeat(100000)}`)
+  run(`cat <<EOF\n${'x '.repeat(100000)}`)
+  run(`echo ${"\" ' ".repeat(5000)}`)
+  run('a;'.repeat(100000))
+  assert.ok(performance.now() - started < 5000)
+})
 
 test('画面のファイルが変わっていなければ知らせない', () => {
   assert.equal(run('git push', { cwd: server }), null)

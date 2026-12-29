@@ -47,7 +47,7 @@ image_git() { git -C "$IMAGES" -c core.hooksPath=/dev/null -c commit.gpgSign=fal
 
 commit_side() {
   find "$IMAGES" -maxdepth 1 -name '*.png' -delete && cp -R "$T/comment/$1/." "$IMAGES" &&
-    image_git add -A &&
+    image_git add -Af &&
     image_git -c user.name='github-actions[bot]' \
       -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
       commit -q --allow-empty -m "$2"

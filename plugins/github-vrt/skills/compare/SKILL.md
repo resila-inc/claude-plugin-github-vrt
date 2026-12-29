@@ -11,12 +11,13 @@ argument-hint: "[PR 番号]"
 
 ## 1. 対象を決める
 
+- `gh pr-artifact --help` が失敗するなら、`gh extension install github/gh-pr-artifact` をユーザーに案内して終わる。勝手に入れない。比較だけを頼まれたときは続けてよい
 - `.github/workflows` に `claude-plugin-github-vrt@` を使うワークフローがあれば、CI が比べて載せる。ユーザーに頼まれたのでなければ、何もせずに終わる
 - `gh pr view [<PR>] --json number,baseRefName,headRefOid,url,state` で PR を確かめる。番号が無ければ、今のブランチの PR を探す
 - `state` が OPEN でなければ、何と何を比べるかをユーザーに尋ねる。マージ済みの PR は、下の求め方では変更前と変更後が同じコミットになりうる
 - PR が無ければ、変更後は作業ツリーの HEAD、`<base>` は既定ブランチとし、比較だけを行って手順 5 は省く
 - 変更後は PR の HEAD（`headRefOid`）。作業ツリーの HEAD が違う、または未コミットの変更があるときは、何を比べるかをユーザーに尋ねる
-- `gh pr-artifact list <PR> --commit <変更後の SHA> --json name` に `VRT` があれば、その版は載せ終わっている。撮り直しを頼まれたのでなければ、何もせずに終わる
+- `gh pr-artifact list <PR> --commit <変更後の SHA> --json name` に `VRT` があり、PR に `<!-- github-vrt -->` で始まるコメントもあれば、その版は載せ終わっている。撮り直しを頼まれたのでなければ、何もせずに終わる
 - 変更前は `git fetch origin <base>` の後の `git merge-base origin/<base> <変更後の SHA>`
 - 変更前と変更後の SHA が同じなら、比べるものが無いので、止まって報告する。「差分 0 件」とは報告しない
 
@@ -73,11 +74,9 @@ node "${CLAUDE_PLUGIN_ROOT}/dist/vrt.mjs" --base <作業>/shots/base --head <作
 
 次の**すべて**に当たるなら、尋ねずに載せる。1 つでも外れる、または判断できないときは、投稿すると誰が見られるかと外れた条件を示し、「この PR に載せてよいか」を尋ねて**止まる**。承認はその PR に限る。
 
-- `gh repo view --json visibility -q .visibility` が `PRIVATE` か `INTERNAL`
+- `gh repo view --json visibility -q .visibility` が `PRIVATE`。`INTERNAL` は組織の外の人も読めることがあるので尋ねる
 - 写っているのが、固定したダミーデータか、公開しているページの内容だけ。実在の人・顧客のデータや、本番・共有の環境の画面が写りえない
 - ユーザーが比較や投稿を断っていない
-
-`gh pr-artifact --help` が失敗するなら、投稿せずに `gh extension install github/gh-pr-artifact` をユーザーに案内する。勝手に入れない。
 
 ```bash
 BASE_DIR=<作業>/shots/base HEAD_DIR=<作業>/shots/head \
@@ -89,7 +88,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/publish.sh"
 
 手順 4 で `--min-diff-pixels` や `--color-threshold` を変えたなら、`MIN_DIFF_PIXELS`・`COLOR_THRESHOLD` に同じ値を渡す。
 
-- レポートを PR Artifacts に `VRT` の名前で載せ、変更前と変更後の画像を並べた PR コメントを 1 つだけ保つ。2 回目からは差し替える
+- レポートを PR Artifacts に `VRT` の名前で載せ、変更前と変更後の画像を並べた PR コメントを投稿者ごとに 1 つだけ保つ。2 回目からは差し替える。ほかの人のコメントは書き換えない
 - コメントの画像は、対象のリポジトリの `refs/github-vrt/pr-<番号>` に push して置く。ブランチは作らない
 - PR の HEAD が撮った SHA と違えば、何も投稿せずにその旨を出す。今の HEAD で撮り直す
 - 差分が 0 件なら、前に載せたコメントを「変更なし」に書き換える。前のコメントが無ければ何も投稿しない

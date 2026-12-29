@@ -50,6 +50,37 @@ npm では `npm run visual:capture -- --out <ディレクトリ>` のように `
 - 1 画面でも撮れなければ、0 以外で終わる
 - 本番や共有の環境につながず、実在の人のデータを写さない
 
+## ターミナルで見る
+
+`/github-vrt:compare` の結果は手元にも残り、ブラウザを開かずに見られる。シェルの設定に次の 1 行を足し、`vrt` と打つ。
+
+```
+alias vrt='node ~/.claude/plugins/marketplaces/github-vrt/plugins/github-vrt/dist/view.mjs'
+```
+
+どのディレクトリで打ってもよい。対象のリポジトリの中なら、そのブランチの比較を最初に選ぶ。
+
+| キー | 動き |
+|---|---|
+| `↑` `↓` | 画面を選ぶ |
+| `[` `]` | 前・次の作業へ |
+| `j` `k`・ホイール、`d` `u`、`g` `G` | スクロール、1 画面分、先頭・末尾 |
+| `n` `p` | 次・前の差分へ |
+| `1` `2` `3` | 並べる・差分・同じ位置で切り替え（`space` で変更前と変更後が入れ替わる） |
+| `s` | ソースの差分（`q` で戻る） |
+| `o` | HTML のレポートを開く |
+| `q` | 終了 |
+
+- 画像を表示できるターミナル（Kitty graphics protocol に対応したもの。Ghostty で確認）が要る
+- herdr 0.7 系の中で使うには、`~/.config/herdr/config.toml` に次を足して `herdr server reload-config` を実行し、つなぎ直して新しいペインで開く
+
+  ```toml
+  [experimental]
+  kitty_graphics = true
+  ```
+
+- 画像・HTML・コミットの SHA を `~/.local/state/github-vrt/runs/` に、本人だけが読める権限で残す。同じ PR（PR が無ければ同じブランチ）は最新の 1 件、全体で 20 件まで。消すには、このディレクトリを消す
+
 ## 比較だけを使う
 
 同じ名前の PNG を 2 つのディレクトリに用意すれば、撮影の方法は問わない。
@@ -61,6 +92,7 @@ node plugins/github-vrt/dist/vrt.mjs --base 変更前 --head 変更後 --out vrt
 - 色は少しでも違えば差分に数える（`--color-threshold` で、無視する色の差を 0〜1 で指定できる）。8px 以下の差分は、描画の揺らぎとして変更に数えない（`--min-diff-pixels` で変えられる）
 - サイズの変化は、画素数にかかわらず変更に数える
 - 直下の `.png` だけを比べる。サブディレクトリの画像や `.PNG` があれば失敗にする
+- `--save --base-sha <SHA> --head-sha <SHA>` を足すと、上のビューアで見られるように残す
 - 標準出力の一覧は 20 件、HTML は 300 件まで。追加・削除を先に、変更は差分の大きい順に並べ、省略した件数を示す
 
 ## GitHub Actions で PR コメントに並べる
@@ -161,13 +193,13 @@ jobs:
 cd plugins/github-vrt
 npm ci
 npm run typecheck
-npm run build   # dist/vrt.mjs を作り直す。コミットに含める
+npm run build   # dist の vrt.mjs と view.mjs を作り直す。コミットに含める
 npm test
 npx playwright install chromium-headless-shell   # 初回だけ
 npm run test:browser   # GitHub の制約を再現したブラウザでレポートを操作する
 ```
 
-利用者が `npm install` をしなくて済むよう、依存を含めた `dist/vrt.mjs` をコミットしている。ソースと食い違えば CI が落ちる。
+利用者が `npm install` をしなくて済むよう、依存を含めた `dist/vrt.mjs` と `dist/view.mjs` をコミットしている。ソースと食い違えば CI が落ちる。
 
 ## ライセンス
 

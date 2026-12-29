@@ -16,6 +16,7 @@ export type Comparison = {
   width: number
   height: number
   sizeChanged: boolean
+  diffRegions: number[]
   baselineSize?: Size
   currentSize?: Size
 }
@@ -118,6 +119,7 @@ async function compareOne(input: CompareOneInput): Promise<CompareOneResult> {
         width: image.width,
         height: image.height,
         sizeChanged: false,
+        diffRegions: [],
         [inCurrent ? 'currentSize' : 'baselineSize']: sizeOf(image),
       },
     }
@@ -154,6 +156,7 @@ async function compareOne(input: CompareOneInput): Promise<CompareOneResult> {
       width,
       height,
       sizeChanged,
+      diffRegions: changed ? regionStartsOf(diff) : [],
       baselineSize: sizeOf(baseline),
       currentSize: sizeOf(current),
     },
@@ -168,6 +171,16 @@ async function listPngKeys(dir: string) {
     throw new Error(`比較できない置き方の画像があります（直下の .png だけを比べる）: ${join(dir, unsupported[0])} など ${unsupported.length} 件`)
   }
   return new Set(images.map((name) => name.slice(0, -4)))
+}
+
+const REGION_GAP = 40
+
+/** 差分の画素がある行をまとまりに区切り、各まとまりが始まる行を返す。 */
+function regionStartsOf({ data, width, height }: PNG) {
+  const rows = Array.from({ length: height }, (_, y) => y).filter((y) =>
+    data.subarray(y * width * 4, (y + 1) * width * 4).some((value, i) => i % 4 === 3 && value > 0),
+  )
+  return rows.filter((y, i) => i === 0 || y - rows[i - 1] > REGION_GAP)
 }
 
 const sizeOf = ({ width, height }: PNG): Size => ({ width, height })

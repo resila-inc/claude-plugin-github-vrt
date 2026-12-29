@@ -2125,8 +2125,8 @@ var require_png = __commonJS({
 
 // src/main.ts
 import { existsSync } from "node:fs";
-import { mkdir as mkdir2, readdir as readdir2, rm, writeFile as writeFile2 } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { mkdir as mkdir3, readdir as readdir3, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
+import { dirname as dirname2, resolve as resolve2 } from "node:path";
 import { parseArgs } from "node:util";
 
 // src/comment.ts
@@ -2370,6 +2370,7 @@ async function compareOne(input) {
         width: image.width,
         height: image.height,
         sizeChanged: false,
+        diffRegions: [],
         [inCurrent ? "currentSize" : "baselineSize"]: sizeOf(image)
       }
     };
@@ -2403,6 +2404,7 @@ async function compareOne(input) {
       width,
       height,
       sizeChanged,
+      diffRegions: changed ? regionStartsOf(diff) : [],
       baselineSize: sizeOf(baseline),
       currentSize: sizeOf(current)
     },
@@ -2416,6 +2418,13 @@ async function listPngKeys(dir) {
     throw new Error(`\u6BD4\u8F03\u3067\u304D\u306A\u3044\u7F6E\u304D\u65B9\u306E\u753B\u50CF\u304C\u3042\u308A\u307E\u3059\uFF08\u76F4\u4E0B\u306E .png \u3060\u3051\u3092\u6BD4\u3079\u308B\uFF09: ${join(dir, unsupported[0])} \u306A\u3069 ${unsupported.length} \u4EF6`);
   }
   return new Set(images.map((name) => name.slice(0, -4)));
+}
+var REGION_GAP = 40;
+function regionStartsOf({ data, width, height }) {
+  const rows = Array.from({ length: height }, (_, y) => y).filter(
+    (y) => data.subarray(y * width * 4, (y + 1) * width * 4).some((value, i) => i % 4 === 3 && value > 0)
+  );
+  return rows.filter((y, i) => i === 0 || y - rows[i - 1] > REGION_GAP);
 }
 var sizeOf = ({ width, height }) => ({ width, height });
 async function readPng(path) {
@@ -3265,10 +3274,141 @@ ${VIEWER}
 `;
 };
 
+// src/save-run.ts
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmod, lstat, mkdir as mkdir2, readdir as readdir2, readFile as readFile3, rename, rm, writeFile as writeFile2 } from "node:fs/promises";
+import { basename, dirname, join as join5, resolve } from "node:path";
+import { promisify } from "node:util";
+
+// src/run.ts
+import { homedir } from "node:os";
+import { join as join4 } from "node:path";
+var RUN_FILE = "run.json";
+var REPORT_FILE = "report.html";
+var runsDir = (env = process.env) => join4(
+  env.GITHUB_VRT_STATE_DIR || join4(env.XDG_STATE_HOME || join4(homedir(), ".local", "state"), "github-vrt"),
+  "runs"
+);
+
+// src/save-run.ts
+var KEPT_RUNS = 20;
+var STALE_AFTER_MS = 24 * 60 * 60 * 1e3;
+var RUN_ID = /^\d{8}T\d{9}Z-[0-9a-f]{8}$/;
+var DIR_MODE = 448;
+var FILE_MODE = 384;
+async function saveRun(input) {
+  const git = await readGit(input.repoDir);
+  const savedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const run = {
+    version: 1,
+    id: `${savedAt.replace(/[-:.]/g, "")}-${randomBytes(4).toString("hex")}`,
+    savedAt,
+    title: input.title,
+    ...git,
+    pullRequest: input.pullRequest,
+    baseSha: input.baseSha,
+    headSha: input.headSha,
+    screens: screensOf(input.report)
+  };
+  const root = resolve(runsDir());
+  await mkdir2(root, { recursive: true, mode: DIR_MODE });
+  await chmod(root, DIR_MODE);
+  const staging = join5(root, `.tmp-${run.id}`);
+  const destination = join5(root, run.id);
+  try {
+    await writeRun(staging, run, input);
+    await rename(staging, destination);
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true });
+    throw error;
+  }
+  await prune(root, run);
+  return destination;
+}
+async function readGit(repoDir) {
+  const git = async (...args) => (await promisify(execFile)("git", ["-C", repoDir, ...args])).stdout.trim();
+  const gitDir = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  const branch = await git("branch", "--show-current");
+  const origin = await git("config", "--default", "", "--get", "remote.origin.url");
+  const repository = origin === "" ? basename(dirname(gitDir)) : repositoryOf(origin);
+  return { repository, gitDir, branch };
+}
+var repositoryOf = (url) => url.replace(url.includes("://") ? /^[^:]+:\/\/[^/]*/ : /^[^/]*:/, "").replace(/[?#].*$/, "").split("/").filter(Boolean).slice(-2).join("/").replace(/\.git$/, "");
+function screensOf(report) {
+  const unchanged = report.comparisons.filter(({ status }) => status === "unchanged");
+  return [...differencesOf(report), ...unchanged].map((comparison) => {
+    const { key, status, diffRatio, diffRegions, baselineSize, currentSize, width, height } = comparison;
+    const diffSize = report.diffImages.has(key) ? { width, height } : void 0;
+    return { key, status, diffRatio, diffRegions, baselineSize, currentSize, diffSize };
+  });
+}
+async function writeRun(directory, run, input) {
+  await mkdir2(directory, { mode: DIR_MODE });
+  const write = (name, data) => writeFile2(join5(directory, name), data, { mode: FILE_MODE });
+  for (const [side, source] of [["base", input.baselineDir], ["head", input.currentDir]]) {
+    await mkdir2(join5(directory, side), { mode: DIR_MODE });
+    for (const name of (await readdir2(source)).filter((file) => file.endsWith(".png"))) {
+      await write(join5(side, name), await readFile3(join5(source, name)));
+    }
+  }
+  await mkdir2(join5(directory, "diff"), { mode: DIR_MODE });
+  for (const [key, image] of input.report.diffImages) {
+    await write(join5("diff", `${key}.png`), image);
+  }
+  await write(REPORT_FILE, await readFile3(input.reportFile));
+  await write(RUN_FILE, JSON.stringify(run, null, 2));
+}
+async function prune(root, saved) {
+  const directories = (await readdir2(root, { withFileTypes: true })).filter(
+    (entry) => entry.isDirectory() && entry.name !== saved.id && RUN_ID.test(entry.name.replace(/^\.tmp-/, ""))
+  );
+  const entries = await Promise.all(
+    directories.map(async ({ name }) => ({
+      path: join5(root, name),
+      run: name.startsWith(".tmp-") ? void 0 : await readRun(join5(root, name))
+    }))
+  );
+  const readable = entries.flatMap(({ path, run }) => run ? [{ path, run }] : []);
+  const isSuperseded = (run) => run.repository === saved.repository && run.pullRequest === saved.pullRequest && (saved.pullRequest !== void 0 || saved.branch !== "" && run.branch === saved.branch);
+  const superseded = readable.filter(({ run }) => isSuperseded(run));
+  const overflow = readable.filter(({ run }) => !isSuperseded(run)).sort((a, b) => b.run.savedAt.localeCompare(a.run.savedAt)).slice(KEPT_RUNS - 1);
+  const unreadable = await Promise.all(
+    entries.filter(({ run }) => !run).map(async ({ path }) => ({ path, stale: await isStale(path) }))
+  );
+  await Promise.all(
+    [...superseded, ...overflow, ...unreadable.filter(({ stale }) => stale)].map(
+      ({ path }) => rm(path, { recursive: true, force: true })
+    )
+  );
+}
+var isStoredRun = (value) => {
+  if (typeof value !== "object" || value === null) return false;
+  const { repository, branch, savedAt } = value;
+  return [repository, branch, savedAt].every((field) => typeof field === "string");
+};
+async function readRun(directory) {
+  try {
+    const value = JSON.parse(await readFile3(join5(directory, RUN_FILE), "utf8"));
+    return isStoredRun(value) ? value : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function isStale(path) {
+  try {
+    return Date.now() - (await lstat(path)).mtimeMs > STALE_AFTER_MS;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 // src/main.ts
 var USAGE = `\u4F7F\u3044\u65B9:
   node vrt.mjs --base \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA --head \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA --out \u30D5\u30A1\u30A4\u30EB.html
     [--title \u898B\u51FA\u3057] [--min-diff-pixels ${config.minDiffPixels}] [--color-threshold ${config.colorThreshold}] [--comment \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA]
+    [--save --base-sha SHA --head-sha SHA [--pr \u756A\u53F7] [--repo-dir \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA]]
 
   2 \u3064\u306E\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u306E\u540C\u3058\u540D\u524D\u306E PNG \u3092\u6BD4\u3079\u3001\u5DEE\u5206\u306E\u3042\u308B\u753B\u9762\u3060\u3051\u3092 1 \u30D5\u30A1\u30A4\u30EB\u306E HTML \u306B\u307E\u3068\u3081\u308B\u3002
   \u6A19\u6E96\u51FA\u529B\u306F\u8981\u7D04\u3060\u3051\u3002\u753B\u50CF\u3092\u958B\u304B\u305A\u306B\u3001\u3069\u306E\u753B\u9762\u304C\u3069\u308C\u3060\u3051\u5909\u308F\u3063\u305F\u304B\u3092\u5224\u65AD\u3067\u304D\u308B
@@ -3279,6 +3419,10 @@ var USAGE = `\u4F7F\u3044\u65B9:
   --color-threshold: \u7121\u8996\u3059\u308B\u8272\u306E\u5DEE\uFF080\u301C1\uFF09\u3002\u63CF\u753B\u306E\u63FA\u3089\u304E\u3067\u8272\u304C\u308F\u305A\u304B\u306B\u5909\u308F\u308B\u74B0\u5883\u3067\u4E0A\u3052\u308B
   --out \u306B\u524D\u56DE\u306E\u30D5\u30A1\u30A4\u30EB\u304C\u3042\u308C\u3070\u3001\u6BD4\u8F03\u306E\u524D\u306B\u6D88\u3059\uFF08\u5931\u6557\u6642\u306B\u53E4\u3044\u7D50\u679C\u3092\u6B8B\u3055\u306A\u3044\uFF09
   --comment: PR \u30B3\u30E1\u30F3\u30C8\u306E\u672C\u6587 comment.md \u3068\u753B\u50CF\u3092\u66F8\u304D\u51FA\u3059\u3002\u7A7A\u3067\u306A\u3044\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u306A\u3089\u5931\u6557\u306B\u3059\u308B
+  --save: \u7D50\u679C\u3092\u4FDD\u5B58\u3059\u308B\uFF08$GITHUB_VRT_STATE_DIR \u304B ~/.local/state/github-vrt \u306E runs\uFF09\u3002\u540C\u3058 PR \u304B\u30D6\u30E9\u30F3\u30C1\u306E
+    \u524D\u56DE\u5206\u3068\u3001\u65B0\u3057\u3044\u9806\u3067 20 \u4EF6\u3092\u8D85\u3048\u308B\u5206\u306F\u6D88\u3059\u3002\u4FDD\u5B58\u306B\u5931\u6557\u3057\u3066\u3082\u7D42\u4E86\u30B3\u30FC\u30C9\u306F\u5909\u3048\u306A\u3044
+  --base-sha\u30FB--head-sha: \u6BD4\u3079\u305F\u30B3\u30DF\u30C3\u30C8\uFF087\u301C40 \u6841\u306E 16 \u9032\uFF09\u3002--save \u3067\u306F\u5FC5\u9808
+  --pr: PR \u756A\u53F7\u3002--repo-dir: \u5BFE\u8C61\u306E\u30EA\u30DD\u30B8\u30C8\u30EA\uFF08\u65E2\u5B9A\u306F\u30AB\u30EC\u30F3\u30C8\uFF09
   PR \u3078\u8F09\u305B\u308B: gh pr-artifact publish <PR> '\u30D5\u30A1\u30A4\u30EB.html#VRT'`;
 var STATUS_LABELS = { changed: "\u5909\u66F4", added: "\u8FFD\u52A0", removed: "\u524A\u9664", unchanged: "\u4E00\u81F4" };
 var fail = (message) => {
@@ -3289,6 +3433,28 @@ var describe = ({ key, status, diffPixels, diffRatio, sizeChanged }) => {
   const amount = status === "changed" ? ` ${(diffRatio * 100).toFixed(2)}% (${diffPixels}px)` : "";
   return `  ${STATUS_LABELS[status]} ${key}${amount}${sizeChanged ? " \u30B5\u30A4\u30BA\u5909\u5316\u3042\u308A" : ""}`;
 };
+var trySave = async (input) => {
+  try {
+    console.log(`\u4FDD\u5B58: ${await saveRun(input)}`);
+  } catch (error) {
+    console.error(`\u4FDD\u5B58\u306B\u5931\u6557: ${error instanceof Error ? error.message : String(error)}`);
+  }
+};
+var parseSaveOptions = ({
+  pr,
+  "base-sha": baseSha,
+  "head-sha": headSha,
+  "repo-dir": repoDir
+}) => {
+  if (pr !== void 0 && !/^\d+$/.test(pr)) fail("--pr \u306F\u6570\u5B57\u3067\u6307\u5B9A\u3059\u308B");
+  const sha = (name, value = "") => /^[0-9a-f]{7,40}$/i.test(value) ? value : fail(`${name} \u306F 7\u301C40 \u6841\u306E 16 \u9032\u3067\u6307\u5B9A\u3059\u308B`);
+  return {
+    pullRequest: pr === void 0 ? void 0 : Number(pr),
+    baseSha: sha("--base-sha", baseSha),
+    headSha: sha("--head-sha", headSha),
+    repoDir: resolve2(repoDir ?? ".")
+  };
+};
 var { values } = parseArgs({
   options: {
     base: { type: "string" },
@@ -3298,33 +3464,39 @@ var { values } = parseArgs({
     title: { type: "string", default: "VRT" },
     "min-diff-pixels": { type: "string", default: String(config.minDiffPixels) },
     "color-threshold": { type: "string", default: String(config.colorThreshold) },
-    help: { type: "boolean", default: false }
+    help: { type: "boolean", default: false },
+    save: { type: "boolean", default: false },
+    pr: { type: "string" },
+    "base-sha": { type: "string" },
+    "head-sha": { type: "string" },
+    "repo-dir": { type: "string" }
   }
 });
 if (values.help) {
   console.log(USAGE);
   process.exit(0);
 }
-var baselineDir = resolve(values.base ?? fail(USAGE));
-var currentDir = resolve(values.head ?? fail(USAGE));
-var outFile = resolve(values.out ?? fail(USAGE));
-await rm(outFile, { force: true });
-var commentDir = values.comment === void 0 ? void 0 : resolve(values.comment);
-if (commentDir && existsSync(commentDir) && (await readdir2(commentDir)).length > 0) {
+var baselineDir = resolve2(values.base ?? fail(USAGE));
+var currentDir = resolve2(values.head ?? fail(USAGE));
+var outFile = resolve2(values.out ?? fail(USAGE));
+await rm2(outFile, { force: true });
+var commentDir = values.comment === void 0 ? void 0 : resolve2(values.comment);
+if (commentDir && existsSync(commentDir) && (await readdir3(commentDir)).length > 0) {
   fail(`--comment \u306E\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u304C\u7A7A\u3067\u306A\u3044: ${commentDir}`);
 }
 var minDiffPixels = Number(values["min-diff-pixels"]);
 if (!(minDiffPixels >= 0)) fail("--min-diff-pixels \u306F 0 \u4EE5\u4E0A\u306E\u6570\u3067\u6307\u5B9A\u3059\u308B");
 var colorThreshold = Number(values["color-threshold"]);
 if (!(colorThreshold >= 0 && colorThreshold <= 1)) fail("--color-threshold \u306F 0 \u4EE5\u4E0A 1 \u4EE5\u4E0B\u306E\u6570\u3067\u6307\u5B9A\u3059\u308B");
+var saveOptions = values.save ? parseSaveOptions(values) : void 0;
 for (const dir of [baselineDir, currentDir]) {
   if (!existsSync(dir)) fail(`\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u304C\u7121\u3044: ${dir}`);
 }
 try {
   const report = await compareAll({ baselineDir, currentDir, minDiffPixels, colorThreshold });
   const html2 = await renderReport({ report, baselineDir, currentDir, title: values.title });
-  await mkdir2(dirname(outFile), { recursive: true });
-  await writeFile2(outFile, html2);
+  await mkdir3(dirname2(outFile), { recursive: true });
+  await writeFile3(outFile, html2);
   if (commentDir) await writeComment({ report, baselineDir, currentDir, outDir: commentDir });
   const differences = differencesOf(report);
   const omitted = (limit, place) => differences.length > limit ? [`  ${place}\u3067\u306F ${differences.length - limit} \u4EF6\u3092\u7701\u7565`] : [];
@@ -3337,6 +3509,9 @@ try {
       `\u30EC\u30DD\u30FC\u30C8: ${outFile}\uFF08${(Buffer.byteLength(html2) / 1024 / 1024).toFixed(1)}MB\uFF09`
     ].join("\n")
   );
+  if (saveOptions) {
+    await trySave({ ...saveOptions, report, baselineDir, currentDir, reportFile: outFile, title: values.title });
+  }
 } catch (error) {
   console.error(`\u6BD4\u8F03\u306B\u5931\u6557: ${error instanceof Error ? error.message : String(error)}`);
   process.exitCode = 1;

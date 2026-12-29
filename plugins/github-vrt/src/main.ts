@@ -6,10 +6,12 @@ import { writeComment } from './comment.ts'
 import { compareAll, type Comparison, differencesOf } from './compare.ts'
 import { config } from './config.ts'
 import { renderReport } from './report.ts'
+import { saveRun, type SaveRunInput } from './save-run.ts'
 
 const USAGE = `使い方:
   node vrt.mjs --base ディレクトリ --head ディレクトリ --out ファイル.html
     [--title 見出し] [--min-diff-pixels ${config.minDiffPixels}] [--color-threshold ${config.colorThreshold}] [--comment ディレクトリ]
+    [--save --base-sha SHA --head-sha SHA [--pr 番号] [--repo-dir ディレクトリ]]
 
   2 つのディレクトリの同じ名前の PNG を比べ、差分のある画面だけを 1 ファイルの HTML にまとめる。
   標準出力は要約だけ。画像を開かずに、どの画面がどれだけ変わったかを判断できる
@@ -20,6 +22,10 @@ const USAGE = `使い方:
   --color-threshold: 無視する色の差（0〜1）。描画の揺らぎで色がわずかに変わる環境で上げる
   --out に前回のファイルがあれば、比較の前に消す（失敗時に古い結果を残さない）
   --comment: PR コメントの本文 comment.md と画像を書き出す。空でないディレクトリなら失敗にする
+  --save: 結果を保存する（$GITHUB_VRT_STATE_DIR か ~/.local/state/github-vrt の runs）。同じ PR かブランチの
+    前回分と、新しい順で 20 件を超える分は消す。保存に失敗しても終了コードは変えない
+  --base-sha・--head-sha: 比べたコミット（7〜40 桁の 16 進）。--save では必須
+  --pr: PR 番号。--repo-dir: 対象のリポジトリ（既定はカレント）
   PR へ載せる: gh pr-artifact publish <PR> 'ファイル.html#VRT'`
 
 const STATUS_LABELS = { changed: '変更', added: '追加', removed: '削除', unchanged: '一致' } as const
@@ -34,6 +40,31 @@ const describe = ({ key, status, diffPixels, diffRatio, sizeChanged }: Compariso
   return `  ${STATUS_LABELS[status]} ${key}${amount}${sizeChanged ? ' サイズ変化あり' : ''}`
 }
 
+const trySave = async (input: SaveRunInput) => {
+  try {
+    console.log(`保存: ${await saveRun(input)}`)
+  } catch (error) {
+    console.error(`保存に失敗: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+const parseSaveOptions = ({
+  pr,
+  'base-sha': baseSha,
+  'head-sha': headSha,
+  'repo-dir': repoDir,
+}: Partial<Record<'pr' | 'base-sha' | 'head-sha' | 'repo-dir', string>>) => {
+  if (pr !== undefined && !/^\d+$/.test(pr)) fail('--pr は数字で指定する')
+  const sha = (name: string, value = '') =>
+    /^[0-9a-f]{7,40}$/i.test(value) ? value : fail(`${name} は 7〜40 桁の 16 進で指定する`)
+  return {
+    pullRequest: pr === undefined ? undefined : Number(pr),
+    baseSha: sha('--base-sha', baseSha),
+    headSha: sha('--head-sha', headSha),
+    repoDir: resolve(repoDir ?? '.'),
+  }
+}
+
 const { values } = parseArgs({
   options: {
     base: { type: 'string' },
@@ -44,6 +75,11 @@ const { values } = parseArgs({
     'min-diff-pixels': { type: 'string', default: String(config.minDiffPixels) },
     'color-threshold': { type: 'string', default: String(config.colorThreshold) },
     help: { type: 'boolean', default: false },
+    save: { type: 'boolean', default: false },
+    pr: { type: 'string' },
+    'base-sha': { type: 'string' },
+    'head-sha': { type: 'string' },
+    'repo-dir': { type: 'string' },
   },
 })
 if (values.help) {
@@ -63,6 +99,7 @@ const minDiffPixels = Number(values['min-diff-pixels'])
 if (!(minDiffPixels >= 0)) fail('--min-diff-pixels は 0 以上の数で指定する')
 const colorThreshold = Number(values['color-threshold'])
 if (!(colorThreshold >= 0 && colorThreshold <= 1)) fail('--color-threshold は 0 以上 1 以下の数で指定する')
+const saveOptions = values.save ? parseSaveOptions(values) : undefined
 for (const dir of [baselineDir, currentDir]) {
   if (!existsSync(dir)) fail(`ディレクトリが無い: ${dir}`)
 }
@@ -86,6 +123,9 @@ try {
       `レポート: ${outFile}（${(Buffer.byteLength(html) / 1024 / 1024).toFixed(1)}MB）`,
     ].join('\n'),
   )
+  if (saveOptions) {
+    await trySave({ ...saveOptions, report, baselineDir, currentDir, reportFile: outFile, title: values.title })
+  }
 } catch (error) {
   console.error(`比較に失敗: ${error instanceof Error ? error.message : String(error)}`)
   process.exitCode = 1

@@ -130,7 +130,7 @@ for index, step in enumerate(spec['steps']):
         if 'until' in step and not until(step['until'].encode(), start):
             missed.append(index)
         if step.get('settle', True):
-            if not until(FRAME_END, start):
+            if step.get('redraws', True) and not until(FRAME_END, start):
                 missed.append(index)
             settle()
     marks.append(len(output))

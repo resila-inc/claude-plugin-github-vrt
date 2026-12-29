@@ -18,6 +18,7 @@ import {
   transmit,
   write,
   type Cell,
+  TILE_ROWS,
   type Tile,
 } from './terminal.ts'
 
@@ -33,6 +34,7 @@ const IMAGE_TOP = 3
 const MIN_IMAGE_WIDTH = 8
 const BYTES_PER_DRAW = 8 * 1024 * 1024
 const BYTES_KEPT = 40 * 1024 * 1024
+const BYTES_VISIBLE = BYTES_KEPT - BYTES_PER_DRAW
 const CONTINUE_MS = 60
 const FADE = 0.75
 const MARK_COLOR = [230, 0, 80, 255]
@@ -42,7 +44,7 @@ const SIZE_OF = { base: 'baselineSize', head: 'currentSize', diff: 'diffSize' } 
   Side,
   keyof SavedScreen
 >
-const HELP = '↑↓ 画面  [ ] 作業  jk/ホイール スクロール  n/p 次/前の差分  1 並べる 2 差分 3 切替(space)  s ソース  o レポート  q 終了'
+const HELP = 'q 終了  ↑↓ 画面  [ ] 比較  jk 縦  n/p 差分  1-3 表示  s ソース  o レポート'
 
 if (!process.stdin.isTTY || !process.stdout.isTTY) {
   console.error('ターミナルで直接実行してください（Claude Code の ! からは動きません）')
@@ -73,6 +75,7 @@ const state = {
   timer: undefined as NodeJS.Timeout | undefined,
   notice: '',
   entered: false,
+  exiting: false,
   external: false,
 }
 
@@ -111,13 +114,13 @@ const leave = () => {
 }
 
 process.on('exit', () => {
-  try {
-    leave()
-  } finally {
-    rmSync(temporary, { recursive: true, force: true })
-  }
+  state.exiting = true
+  rmSync(temporary, { recursive: true, force: true })
+  leave()
 })
-const quit = () => process.exit(0)
+const quit = () => {
+  if (!state.exiting) process.exit(0)
+}
 process.on('SIGTERM', quit)
 process.on('SIGHUP', quit)
 process.on('SIGINT', () => {
@@ -151,17 +154,17 @@ const readImage = (dir: string, side: Side, { key }: SavedScreen, width: number,
 /** 変更後を白に寄せ、マスクの不透明な画素を赤で塗る。 */
 const overlay = (mask: PNG, head: PNG) => {
   const data = Buffer.alloc(mask.width * mask.height * 4, 255)
-  Array.from({ length: Math.min(mask.height, head.height) }, (_, y) => y).forEach((y) => {
-    Array.from({ length: Math.min(mask.width, head.width) }, (_, x) => x).forEach((x) => {
-      const from = (y * head.width + x) * 4
-      const to = (y * mask.width + x) * 4
-      data[to] = Math.round(head.data[from]! * (1 - FADE) + 255 * FADE)
-      data[to + 1] = Math.round(head.data[from + 1]! * (1 - FADE) + 255 * FADE)
-      data[to + 2] = Math.round(head.data[from + 2]! * (1 - FADE) + 255 * FADE)
-    })
-  })
-  Array.from({ length: mask.width * mask.height }, (_, index) => index * 4).forEach((offset) => {
-    if (mask.data[offset + 3]) data.set(MARK_COLOR, offset)
+  data.forEach((_, index) => {
+    const channel = index & 3
+    const pixel = index >> 2
+    if (mask.data[pixel * 4 + 3]) {
+      data[index] = MARK_COLOR[channel]!
+      return
+    }
+    const x = pixel % mask.width
+    const y = (pixel - x) / mask.width
+    if (channel === 3 || x >= head.width || y >= head.height) return
+    data[index] = Math.round(head.data[(y * head.width + x) * 4 + channel]! * (1 - FADE) + 255 * FADE)
   })
   return data
 }
@@ -218,12 +221,16 @@ const sidesOf = (screen: SavedScreen): Side[] => {
   return sides.length > 0 ? sides : (['base', 'head'] as const).filter(present)
 }
 
+/** 見えている断片だけで保持の上限を超えないよう、送る画像を縦横何分の 1 にするか。 */
+const shrinkOf = (sizes: number[]) =>
+  Math.max(1, Math.ceil(Math.sqrt(sizes.reduce((sum, size) => sum + size, 0) / BYTES_VISIBLE)))
+
 const layout = () => {
   const { screen } = current()
   const sides = screen ? sidesOf(screen) : []
   const rows = Math.max(1, process.stdout.rows - 4)
   const paneCols = Math.max(1, Math.floor((process.stdout.columns - LIST - 2 - 2 * (sides.length - 1)) / sides.length))
-  const panes = sides.map((side, index) => {
+  const shapes = sides.map((side, index) => {
     const { width, height } = screen![SIZE_OF[side]]!
     const cols = Math.max(1, Math.min(paneCols, Math.floor((width * 2) / state.cell.width)))
     const scale = (cols * state.cell.width) / width
@@ -238,6 +245,8 @@ const layout = () => {
       left: LIST + 3 + index * (paneCols + 2),
     }
   })
+  const shrink = shrinkOf(shapes.map(({ width, rowPx }) => width * rowPx * (rows + 2 * TILE_ROWS) * 4))
+  const panes = shapes.map((shape) => ({ ...shape, shrink }))
   return {
     panes,
     rows,
@@ -246,10 +255,10 @@ const layout = () => {
   }
 }
 
-const headingOf = ({ repository, branch, pullRequest, screens }: Run) => {
+const headingOf = ({ repository, branch, pullRequest, headSha, screens }: Run) => {
   const changed = screens.filter(({ status }) => status !== 'unchanged').length
   const name = repository.slice(repository.indexOf('/') + 1)
-  return `[${changed}/${screens.length}] ${name} ${pullRequest === undefined ? branch : `#${pullRequest}`}`
+  return `[${changed}/${screens.length}] ${name} ${pullRequest === undefined ? branch || headSha.slice(0, 7) : `#${pullRequest}`}`
 }
 
 const rowOf = ({ entry, screen }: Item, selected: boolean) => {
@@ -283,9 +292,9 @@ const listText = () => {
 
 const infoOf = (maxY: number, page: number) => {
   const { entry, screen } = current()
-  if ('error' in entry) return `読めない: ${entry.error}`
+  if ('error' in entry) return `読めない: ${entry.error}。不要なら消せます: ${entry.dir}`
   const { branch, baseSha, headSha } = entry.run
-  const source = `${branch}  ${baseSha.slice(0, 7)}..${headSha.slice(0, 7)}`
+  const source = `${branch || '（ブランチなし）'}  ${baseSha.slice(0, 7)}..${headSha.slice(0, 7)}`
   if (!screen) return `${state.notice}  ${source}`
   const regions = screen.diffRegions
   const passed = state.y >= maxY ? regions.length : regions.filter((y) => y <= state.y + page / 3 + 1).length
@@ -360,7 +369,7 @@ const jump = (direction: 1 | -1, first = false) => {
     state.y = target
     return
   }
-  if (!first) state.notice = 'これ以上の差分はない'
+  if (!first) state.notice = 'これ以上の差分はありません'
 }
 
 const reset = () => {
@@ -383,18 +392,30 @@ const selectWork = (direction: 1 | -1) => {
   if (entry) select(firstItemOf(entry))
 }
 
+const sourceProblem = ({ gitDir, baseSha, headSha }: Run) => {
+  if (!existsSync(gitDir)) return `リポジトリが見つかりません: ${gitDir}`
+  const checks = [baseSha, headSha].map((sha) => spawnSync('git', [`--git-dir=${gitDir}`, 'cat-file', '-e', `${sha}^{commit}`]))
+  const failed = checks.find(({ error }) => error)
+  if (failed) return `git を実行できません: ${failed.error!.message}`
+  return checks.some(({ status }) => status !== 0) ? 'コミットが手元にありません。git fetch を試してください' : undefined
+}
+
 const showSource = () => {
   const { entry } = current()
   if (!('run' in entry)) return
   const { gitDir, baseSha, headSha } = entry.run
+  const problem = sourceProblem(entry.run)
+  if (problem) {
+    state.notice = problem
+    return
+  }
   leave()
   state.external = true
   const { status, stderr, error } = spawnSync(
     'git',
     [
+      '--paginate',
       `--git-dir=${gitDir}`,
-      '-c',
-      'core.pager=less -R',
       '-c',
       'color.ui=always',
       'diff',
@@ -405,12 +426,12 @@ const showSource = () => {
       headSha,
       '--',
     ],
-    { stdio: ['inherit', 'inherit', 'pipe'], encoding: 'utf8', env: { ...process.env, LESS: process.env.LESS ?? 'R' } },
+    { stdio: ['inherit', 'inherit', 'pipe'], encoding: 'utf8', env: { ...process.env, GIT_PAGER: 'less -R -+F' } },
   )
   enter()
   setTimeout(() => (state.external = false), 100)
   if (error) state.notice = `git を実行できません: ${error.message}`
-  if (status) state.notice = stderr.trim().split('\n')[0] || `git diff が失敗しました（終了コード ${status}）`
+  if (status) state.notice = `ソースの差分を出せません: ${stderr.trim().split('\n')[0] || `終了コード ${status}`}`
 }
 
 const openReport = () => {
@@ -493,8 +514,8 @@ if (!supported || !cell) {
   leave()
   const reason = `画像: ${supported ? '対応' : '応答なし'}、文字サイズ: ${cell ? '取得' : '応答なし'}`
   const hint = process.env.HERDR_ENV
-    ? 'herdr 0.7 系では config.toml の [experimental] に kitty_graphics = true が要ります（0.9 系では既定で有効）'
-    : 'Ghostty で直接開いてください'
+    ? 'herdr 0.7 系では ~/.config/herdr/config.toml の [experimental] に kitty_graphics = true を足し、herdr server reload-config を実行してから、つなぎ直して新しいペインで開いてください。直らなければ、herdr を通さず Ghostty で開いてください'
+    : 'Kitty graphics protocol に対応したターミナル（Ghostty など）で、tmux などを通さずに開いてください'
   console.error(`このターミナルでは画像を表示できません（${reason}）。${hint}`)
   process.exit(1)
 }

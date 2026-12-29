@@ -52,19 +52,21 @@ npm では `npm run visual:capture -- --out <ディレクトリ>` のように `
 
 ## ターミナルで見る
 
-`/github-vrt:compare` の結果は手元にも残り、ブラウザを開かずに見られる。シェルの設定に次の 1 行を足し、`vrt` と打つ。
+`/github-vrt:compare` の結果は手元にも残り、ブラウザを開かずに、ターミナルのビューアで見られる。シェルの設定（zsh なら `~/.zshrc`）に次の 1 行を足し、新しいシェルを開く。`/github-vrt:compare` を 1 回実行した後に、`vrt` と打つ。
 
 ```
 alias vrt='node ~/.claude/plugins/marketplaces/github-vrt/plugins/github-vrt/dist/view.mjs'
 ```
+
+`CLAUDE_CONFIG_DIR` を設定しているなら、`~/.claude` をそのディレクトリに置き換える。
 
 どのディレクトリで打ってもよい。対象のリポジトリの中なら、そのブランチの比較を最初に選ぶ。
 
 | キー | 動き |
 |---|---|
 | `↑` `↓` | 画面を選ぶ |
-| `[` `]` | 前・次の作業へ |
-| `j` `k`・ホイール、`d` `u`、`g` `G` | スクロール、1 画面分、先頭・末尾 |
+| `[` `]` | 前・次の比較へ |
+| `j` `k`・ホイール、`d` `u`、`g` `G` | スクロール、ほぼ 1 画面分、先頭・末尾 |
 | `n` `p` | 次・前の差分へ |
 | `1` `2` `3` | 並べる・差分・同じ位置で切り替え（`space` で変更前と変更後が入れ替わる） |
 | `s` | ソースの差分（`q` で戻る） |
@@ -72,14 +74,14 @@ alias vrt='node ~/.claude/plugins/marketplaces/github-vrt/plugins/github-vrt/dis
 | `q` | 終了 |
 
 - 画像を表示できるターミナル（Kitty graphics protocol に対応したもの。Ghostty で確認）が要る
-- herdr 0.7 系の中で使うには、`~/.config/herdr/config.toml` に次を足して `herdr server reload-config` を実行し、つなぎ直して新しいペインで開く
+- herdr 0.7 系の中で使うには、`~/.config/herdr/config.toml` に次を足して `herdr server reload-config` を実行し、つなぎ直して新しいペインで開く（0.9 系では既定で有効なので、設定は要らない）
 
   ```toml
   [experimental]
   kitty_graphics = true
   ```
 
-- 画像・HTML・コミットの SHA を `~/.local/state/github-vrt/runs/` に、本人だけが読める権限で残す。同じ PR（PR が無ければ同じブランチ）は最新の 1 件、全体で 20 件まで。消すには、このディレクトリを消す
+- 画像・HTML と、比較の情報（見出し・リポジトリの名前と場所・ブランチ名・PR 番号・コミットの SHA）を `~/.local/state/github-vrt/runs/` に、本人だけが読める権限で残す。`XDG_STATE_HOME` があればその下の `github-vrt/runs/`、`GITHUB_VRT_STATE_DIR` があればその下の `runs/` に置く。同じ PR（PR が無ければ同じブランチ）は最新の 1 件、全体で 20 件まで。消すには、このディレクトリを消す
 
 ## 比較だけを使う
 
@@ -92,7 +94,7 @@ node plugins/github-vrt/dist/vrt.mjs --base 変更前 --head 変更後 --out vrt
 - 色は少しでも違えば差分に数える（`--color-threshold` で、無視する色の差を 0〜1 で指定できる）。8px 以下の差分は、描画の揺らぎとして変更に数えない（`--min-diff-pixels` で変えられる）
 - サイズの変化は、画素数にかかわらず変更に数える
 - 直下の `.png` だけを比べる。サブディレクトリの画像や `.PNG` があれば失敗にする
-- `--save --base-sha <SHA> --head-sha <SHA>` を足すと、上のビューアで見られるように残す
+- 対象のリポジトリの中で `--save --base-sha <SHA> --head-sha <SHA>` を足すと、結果を残し、上の「ターミナルで見る」の `vrt` で見られる。外で実行するときは `--repo-dir <対象のリポジトリ>` も付ける
 - 標準出力の一覧は 20 件、HTML は 300 件まで。追加・削除を先に、変更は差分の大きい順に並べ、省略した件数を示す
 
 ## GitHub Actions で PR コメントに並べる

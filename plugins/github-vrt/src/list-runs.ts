@@ -27,14 +27,14 @@ const isScreen = (value: unknown): value is SavedScreen =>
   [value.baselineSize, value.currentSize, value.diffSize].every(isSize)
 
 const problemOf = (value: unknown) => {
-  if (!isRecord(value) || value.version !== 1) return 'version が 1 ではありません'
-  const strings = ['id', 'savedAt', 'title', 'repository', 'gitDir', 'branch', 'baseSha', 'headSha']
-  const wrong = strings.find((name) => typeof value[name] !== 'string')
-  if (wrong) return `${wrong} の型が違います`
-  if (value.pullRequest !== undefined && typeof value.pullRequest !== 'number') return 'pullRequest の型が違います'
-  if (!Array.isArray(value.screens) || !value.screens.every(isScreen)) return 'screens の型が違います'
-  if (value.screens.some(({ key }) => /[/\\]/.test(key))) return 'key にパスの区切りがあります'
-  if (![value.baseSha, value.headSha].every((sha) => SHA.test(String(sha)))) return 'SHA が 16 進ではありません'
+  if (!isRecord(value) || value.version !== 1) return '保存形式の版が違います'
+  const strings = ['id', 'savedAt', 'title', 'repository', 'identity', 'gitDir', 'branch', 'baseSha', 'headSha']
+  const invalid = `${RUN_FILE} の内容が不正です`
+  if (!strings.every((name) => typeof value[name] === 'string')) return invalid
+  if (value.pullRequest !== undefined && typeof value.pullRequest !== 'number') return invalid
+  if (!Array.isArray(value.screens) || !value.screens.every(isScreen)) return invalid
+  if (value.screens.some(({ key }) => /[/\\]/.test(key))) return '画面名に / が入っています'
+  if (![value.baseSha, value.headSha].every((sha) => SHA.test(String(sha)))) return 'コミットの SHA が不正です'
   return undefined
 }
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import {
   existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
   symlinkSync, utimesSync, writeFileSync,
@@ -51,14 +51,27 @@ image(path.join(head, 'new.png'), 12)
 
 const main = repository('https://example.com/owner/name.git')
 
-function compare(state, { repo = main, save = true, args = [] } = {}) {
+function compare(state, { repo = main, save = true, args = [], nodeArgs = [] } = {}) {
   const out = path.join(temp(), 'report.html')
   const saveArgs = save ? ['--save', '--base-sha', repo.baseSha, '--head-sha', repo.headSha, '--repo-dir', repo.dir] : []
-  const result = spawnSync('node', [SCRIPT, '--base', base, '--head', head, '--out', out, ...saveArgs, ...args], {
+  const result = spawnSync('node', [...nodeArgs, SCRIPT, '--base', base, '--head', head, '--out', out, ...saveArgs, ...args], {
     env: { ...env, GITHUB_VRT_STATE_DIR: state },
     encoding: 'utf8',
   })
   return { ...result, out, saved: result.stdout.match(/^保存: (.+)$/m)?.[1] }
+}
+
+function compareAsync(state, args) {
+  const saveArgs = ['--save', '--base-sha', main.baseSha, '--head-sha', main.headSha, '--repo-dir', main.dir]
+  const out = path.join(temp(), 'report.html')
+  return new Promise((resolve, reject) =>
+    execFile(
+      'node',
+      [SCRIPT, '--base', base, '--head', head, '--out', out, ...saveArgs, ...args],
+      { env: { ...env, GITHUB_VRT_STATE_DIR: state } },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    ),
+  )
 }
 
 function save(state, options) {
@@ -68,6 +81,17 @@ function save(state, options) {
   return result
 }
 
+const failWritingRunJson = `data:text/javascript,${encodeURIComponent(`
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+const { writeFile } = fs
+fs.writeFile = async (file, ...rest) => {
+  if (String(file).endsWith('run.json')) throw new Error('ENOSPC: test')
+  return writeFile(file, ...rest)
+}
+syncBuiltinESMExports()
+`)}`
+
 const runOf = (directory) => JSON.parse(readFileSync(path.join(directory, 'run.json'), 'utf8'))
 const stored = (state) => readdirSync(path.join(state, 'runs')).sort()
 const idsOf = (...results) => results.map(({ saved }) => path.basename(saved)).sort()
@@ -76,7 +100,7 @@ function seed(state, index, extra = {}) {
   const id = `20200101T0000${String(index).padStart(2, '0')}000Z-0000abcd`
   const directory = path.join(state, 'runs', id)
   mkdirSync(directory, { recursive: true })
-  const run = { repository: 'other/repo', branch: `b${index}`, savedAt: `2020-01-01T00:00:${String(index).padStart(2, '0')}.000Z`, ...extra }
+  const run = { id, repository: 'other/repo', identity: 'example.com/other/repo', branch: `b${index}`, savedAt: `2020-01-01T00:00:${String(index).padStart(2, '0')}.000Z`, ...extra }
   writeFileSync(path.join(directory, 'run.json'), JSON.stringify(run))
   return id
 }
@@ -91,7 +115,7 @@ describe('--save', () => {
     assert.match(run.id, /^\d{8}T\d{9}Z-[0-9a-f]{8}$/)
     assert.equal(run.id.split('-')[0], run.savedAt.replace(/[-:.]/g, ''))
     const { id, savedAt, gitDir, screens, ...rest } = run
-    assert.deepEqual(rest, { version: 1, title: '題', repository: 'owner/name', branch: 'main', pullRequest: 12, baseSha: main.baseSha, headSha: main.headSha })
+    assert.deepEqual(rest, { version: 1, title: '題', repository: 'owner/name', identity: 'example.com/owner/name', branch: 'main', pullRequest: 12, baseSha: main.baseSha, headSha: main.headSha })
     assert.equal(path.basename(gitDir), '.git')
     assert.deepEqual(screens.map(({ key }) => key), ['gone', 'new', 'apart', 'small', 'same'])
     const byKey = Object.fromEntries(screens.map((screen) => [screen.key, screen]))
@@ -145,6 +169,53 @@ describe('--save', () => {
     const latest = save(state, { repo })
     assert.deepEqual(stored(state), idsOf(withPr, topic, latest))
     assert.equal(runOf(latest.saved).repository, 'owner/name')
+  })
+
+  test('同じ PR を同時に保存しても、少なくとも最新の 1 件は残る', async () => {
+    const rounds = Array.from({ length: 6 }, async () => {
+      const state = temp()
+      const results = await Promise.all([1, 2, 3].map(() => compareAsync(state, ['--pr', '1'])))
+      const newest = results.map((stdout) => path.basename(stdout.match(/^保存: (.+)$/m)[1])).sort().at(-1)
+      assert.ok(stored(state).includes(newest), `残り: ${stored(state)}`)
+    })
+    await Promise.all(rounds)
+  })
+
+  test('後から始まった保存があれば、先に始まった保存はそれを消さない', () => {
+    const state = temp()
+    const first = save(state, { args: ['--pr', '1'] })
+    const { id, ...run } = runOf(first.saved)
+    const newer = '29990101T000000000Z-0000abcd'
+    mkdirSync(path.join(state, 'runs', newer))
+    writeFileSync(path.join(state, 'runs', newer, 'run.json'), JSON.stringify({ ...run, id: newer }))
+    const late = save(state, { args: ['--pr', '1'] })
+    assert.deepEqual(stored(state), [...idsOf(late), newer].sort())
+  })
+
+  test('名前が同じでも、別のリポジトリの保存は消さない', () => {
+    const state = temp()
+    const repos = [
+      repository(undefined, 'app'),
+      repository(undefined, 'app'),
+      repository('https://one.example.com/owner/name.git'),
+      repository('https://two.example.com/owner/name.git'),
+    ]
+    const results = repos.map((repo) => save(state, { repo }))
+    assert.deepEqual(stored(state), idsOf(...results))
+  })
+
+  test('同じリポジトリなら、origin の書き方が違っても前回分を消す', () => {
+    const state = temp()
+    const origins = ['https://user:p%40ss@example.com/owner/name.git', 'git@example.com:owner/name.git', 'ssh://git@example.com:22/owner/name']
+    const results = origins.map((origin) => save(state, { repo: repository(origin) }))
+    assert.deepEqual(stored(state), idsOf(results.at(-1)))
+    assert.equal(runOf(results.at(-1).saved).identity, 'example.com/owner/name')
+  })
+
+  test('Git リポジトリの外なら、対処を示して比較は成功する', () => {
+    const result = compare(temp(), { repo: { ...main, dir: temp() } })
+    assert.equal(result.status, 0)
+    assert.match(result.stderr, /保存に失敗: Git リポジトリではありません.*--repo-dir/)
   })
 
   test('ブランチから切り離した状態の保存どうしは消し合わない', () => {
@@ -206,6 +277,16 @@ describe('--save', () => {
     assert.equal(result.status, 0)
     assert.match(result.stderr, /^保存に失敗: .+/m)
     assert.equal(result.saved, undefined)
+    assert.ok(existsSync(result.out))
+  })
+
+  test('書き込みの途中で失敗したら、作りかけも完成品も残さず、比較は成功する', () => {
+    const state = temp()
+    const result = compare(state, { nodeArgs: ['--import', failWritingRunJson] })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stderr, /^保存に失敗: ENOSPC: test$/m)
+    assert.equal(result.saved, undefined)
+    assert.deepEqual(stored(state), [])
     assert.ok(existsSync(result.out))
   })
 

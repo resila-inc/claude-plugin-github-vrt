@@ -13,13 +13,17 @@ export type SavedScreen = {
   diffSize?: Size
 }
 
-/** 保存した 1 回の比較。runs/<id>/run.json の中身。 */
+/**
+ * 保存した 1 回の比較。runs/<id>/run.json の中身。
+ * repository は表示用の名前、identity は同じリポジトリかを照合する値（認証情報を除いた origin か gitDir）。
+ */
 export type Run = {
   version: 1
   id: string
   savedAt: string
   title: string
   repository: string
+  identity: string
   gitDir: string
   branch: string
   pullRequest?: number

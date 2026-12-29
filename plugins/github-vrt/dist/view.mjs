@@ -2152,14 +2152,14 @@ var isRecord = (value) => typeof value === "object" && value !== null && !Array.
 var isSize = (value) => value === void 0 || isRecord(value) && [value.width, value.height].every((length) => Number.isInteger(length) && Number(length) > 0);
 var isScreen = (value) => isRecord(value) && typeof value.key === "string" && STATUSES.includes(value.status) && typeof value.diffRatio === "number" && Array.isArray(value.diffRegions) && value.diffRegions.every((region) => typeof region === "number") && [value.baselineSize, value.currentSize, value.diffSize].every(isSize);
 var problemOf = (value) => {
-  if (!isRecord(value) || value.version !== 1) return "version \u304C 1 \u3067\u306F\u3042\u308A\u307E\u305B\u3093";
-  const strings = ["id", "savedAt", "title", "repository", "gitDir", "branch", "baseSha", "headSha"];
-  const wrong = strings.find((name) => typeof value[name] !== "string");
-  if (wrong) return `${wrong} \u306E\u578B\u304C\u9055\u3044\u307E\u3059`;
-  if (value.pullRequest !== void 0 && typeof value.pullRequest !== "number") return "pullRequest \u306E\u578B\u304C\u9055\u3044\u307E\u3059";
-  if (!Array.isArray(value.screens) || !value.screens.every(isScreen)) return "screens \u306E\u578B\u304C\u9055\u3044\u307E\u3059";
-  if (value.screens.some(({ key }) => /[/\\]/.test(key))) return "key \u306B\u30D1\u30B9\u306E\u533A\u5207\u308A\u304C\u3042\u308A\u307E\u3059";
-  if (![value.baseSha, value.headSha].every((sha) => SHA.test(String(sha)))) return "SHA \u304C 16 \u9032\u3067\u306F\u3042\u308A\u307E\u305B\u3093";
+  if (!isRecord(value) || value.version !== 1) return "\u4FDD\u5B58\u5F62\u5F0F\u306E\u7248\u304C\u9055\u3044\u307E\u3059";
+  const strings = ["id", "savedAt", "title", "repository", "identity", "gitDir", "branch", "baseSha", "headSha"];
+  const invalid = `${RUN_FILE} \u306E\u5185\u5BB9\u304C\u4E0D\u6B63\u3067\u3059`;
+  if (!strings.every((name) => typeof value[name] === "string")) return invalid;
+  if (value.pullRequest !== void 0 && typeof value.pullRequest !== "number") return invalid;
+  if (!Array.isArray(value.screens) || !value.screens.every(isScreen)) return invalid;
+  if (value.screens.some(({ key }) => /[/\\]/.test(key))) return "\u753B\u9762\u540D\u306B / \u304C\u5165\u3063\u3066\u3044\u307E\u3059";
+  if (![value.baseSha, value.headSha].every((sha) => SHA.test(String(sha)))) return "\u30B3\u30DF\u30C3\u30C8\u306E SHA \u304C\u4E0D\u6B63\u3067\u3059";
   return void 0;
 };
 var readEntry = (dir) => {
@@ -2229,7 +2229,7 @@ var place = (id, { width, cols, tilePx, from, to, row }, top, left) => {
   const h = Math.round(to * tilePx / TILE_ROWS) - y;
   return at(top + row, left) + graphics(`a=p,i=${id},p=1,x=0,y=${y},w=${width},h=${h},c=${cols},r=${to - from},C=1,q=2`);
 };
-var tilesOf = ({ side, width, height, cols, rowPx }, scroll2, rows) => {
+var tilesOf = ({ side, width, height, cols, rowPx, shrink }, scroll2, rows) => {
   const total = Math.ceil(height / rowPx);
   const top = Math.min(Math.round(scroll2 / rowPx), total);
   const bottom = Math.min(top + rows, total);
@@ -2238,19 +2238,45 @@ var tilesOf = ({ side, width, height, cols, rowPx }, scroll2, rows) => {
     const index = first + offset;
     const startRow = index * TILE_ROWS;
     const startPx = Math.round(startRow * rowPx);
-    const tilePx = Math.round((startRow + TILE_ROWS) * rowPx) - startPx;
+    const sourcePx = Math.round((startRow + TILE_ROWS) * rowPx) - startPx;
     const from = Math.max(top, startRow) - startRow;
     const to = Math.min(bottom, startRow + TILE_ROWS) - startRow;
-    return { key: `${side}:${cols}:${index}`, width, cols, startPx, tilePx, from, to, row: startRow + from - top };
+    return {
+      key: `${side}:${cols}:${shrink}:${index}`,
+      width: Math.floor(width / shrink),
+      tilePx: Math.max(1, Math.round(sourcePx / shrink)),
+      sourceWidth: width,
+      startPx,
+      sourcePx,
+      shrink,
+      cols,
+      from,
+      to,
+      row: startRow + from - top
+    };
   });
 };
 var stamp = (pixels, id) => Array.from({ length: STAMP_BITS }, (_, bit) => bit).forEach((bit) => {
   const offset = Math.floor(bit / 3) * 4 + bit % 3;
   pixels[offset] = pixels[offset] & 254 | id >> bit & 1;
 });
-var tilePixels = (data, { width, startPx, tilePx }, id) => {
+var shrunk = (source, { width, tilePx, sourcePx, sourceWidth, shrink }) => {
   const pixels = Buffer.alloc(width * tilePx * 4);
-  data.copy(pixels, 0, startPx * width * 4, (startPx + tilePx) * width * 4);
+  const area = shrink * shrink;
+  const offsets = Array.from({ length: area }, (_, i) => (Math.floor(i / shrink) * sourceWidth + i % shrink) * 4);
+  pixels.forEach((_, index) => {
+    const pixel = index >> 2;
+    const row = Math.min(sourcePx - shrink, Math.floor(Math.floor(pixel / width) * sourcePx / tilePx));
+    const origin = (Math.max(0, row) * sourceWidth + pixel % width * shrink) * 4 + (index & 3);
+    pixels[index] = Math.round(offsets.reduce((sum, offset) => sum + (source[origin + offset] ?? 0), 0) / area);
+  });
+  return pixels;
+};
+var tilePixels = (data, tile, id) => {
+  const { sourceWidth, startPx, sourcePx } = tile;
+  const source = Buffer.alloc(sourceWidth * sourcePx * 4);
+  data.copy(source, 0, startPx * sourceWidth * 4, (startPx + sourcePx) * sourceWidth * 4);
+  const pixels = tile.shrink === 1 ? source : shrunk(source, tile);
   stamp(pixels, id);
   return pixels;
 };
@@ -2312,12 +2338,13 @@ var IMAGE_TOP = 3;
 var MIN_IMAGE_WIDTH = 8;
 var BYTES_PER_DRAW = 8 * 1024 * 1024;
 var BYTES_KEPT = 40 * 1024 * 1024;
+var BYTES_VISIBLE = BYTES_KEPT - BYTES_PER_DRAW;
 var CONTINUE_MS = 60;
 var FADE = 0.75;
 var MARK_COLOR = [230, 0, 80, 255];
 var LABELS = { base: "\u5909\u66F4\u524D", head: "\u5909\u66F4\u5F8C", diff: "\u5DEE\u5206\uFF08\u8D64\u304C\u5909\u308F\u3063\u305F\u6240\uFF09" };
 var SIZE_OF = { base: "baselineSize", head: "currentSize", diff: "diffSize" };
-var HELP = "\u2191\u2193 \u753B\u9762  [ ] \u4F5C\u696D  jk/\u30DB\u30A4\u30FC\u30EB \u30B9\u30AF\u30ED\u30FC\u30EB  n/p \u6B21/\u524D\u306E\u5DEE\u5206  1 \u4E26\u3079\u308B 2 \u5DEE\u5206 3 \u5207\u66FF(space)  s \u30BD\u30FC\u30B9  o \u30EC\u30DD\u30FC\u30C8  q \u7D42\u4E86";
+var HELP = "q \u7D42\u4E86  \u2191\u2193 \u753B\u9762  [ ] \u6BD4\u8F03  jk \u7E26  n/p \u5DEE\u5206  1-3 \u8868\u793A  s \u30BD\u30FC\u30B9  o \u30EC\u30DD\u30FC\u30C8";
 if (!process.stdin.isTTY || !process.stdout.isTTY) {
   console.error("\u30BF\u30FC\u30DF\u30CA\u30EB\u3067\u76F4\u63A5\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\uFF08Claude Code \u306E ! \u304B\u3089\u306F\u52D5\u304D\u307E\u305B\u3093\uFF09");
   process.exit(1);
@@ -2345,6 +2372,7 @@ var state = {
   timer: void 0,
   notice: "",
   entered: false,
+  exiting: false,
   external: false
 };
 var current = () => items[state.index];
@@ -2373,13 +2401,13 @@ var leave = () => {
   process.stdin.pause();
 };
 process.on("exit", () => {
-  try {
-    leave();
-  } finally {
-    rmSync(temporary, { recursive: true, force: true });
-  }
+  state.exiting = true;
+  rmSync(temporary, { recursive: true, force: true });
+  leave();
 });
-var quit = () => process.exit(0);
+var quit = () => {
+  if (!state.exiting) process.exit(0);
+};
 process.on("SIGTERM", quit);
 process.on("SIGHUP", quit);
 process.on("SIGINT", () => {
@@ -2407,17 +2435,17 @@ var readImage = (dir, side, { key }, width, height) => {
 };
 var overlay = (mask, head) => {
   const data = Buffer.alloc(mask.width * mask.height * 4, 255);
-  Array.from({ length: Math.min(mask.height, head.height) }, (_, y) => y).forEach((y) => {
-    Array.from({ length: Math.min(mask.width, head.width) }, (_, x) => x).forEach((x) => {
-      const from = (y * head.width + x) * 4;
-      const to = (y * mask.width + x) * 4;
-      data[to] = Math.round(head.data[from] * (1 - FADE) + 255 * FADE);
-      data[to + 1] = Math.round(head.data[from + 1] * (1 - FADE) + 255 * FADE);
-      data[to + 2] = Math.round(head.data[from + 2] * (1 - FADE) + 255 * FADE);
-    });
-  });
-  Array.from({ length: mask.width * mask.height }, (_, index) => index * 4).forEach((offset) => {
-    if (mask.data[offset + 3]) data.set(MARK_COLOR, offset);
+  data.forEach((_, index) => {
+    const channel = index & 3;
+    const pixel = index >> 2;
+    if (mask.data[pixel * 4 + 3]) {
+      data[index] = MARK_COLOR[channel];
+      return;
+    }
+    const x = pixel % mask.width;
+    const y = (pixel - x) / mask.width;
+    if (channel === 3 || x >= head.width || y >= head.height) return;
+    data[index] = Math.round(head.data[(y * head.width + x) * 4 + channel] * (1 - FADE) + 255 * FADE);
   });
   return data;
 };
@@ -2465,12 +2493,13 @@ var sidesOf = (screen) => {
   const sides = wanted[state.mode].filter(present);
   return sides.length > 0 ? sides : ["base", "head"].filter(present);
 };
+var shrinkOf = (sizes) => Math.max(1, Math.ceil(Math.sqrt(sizes.reduce((sum, size) => sum + size, 0) / BYTES_VISIBLE)));
 var layout = () => {
   const { screen } = current();
   const sides = screen ? sidesOf(screen) : [];
   const rows = Math.max(1, process.stdout.rows - 4);
   const paneCols = Math.max(1, Math.floor((process.stdout.columns - LIST - 2 - 2 * (sides.length - 1)) / sides.length));
-  const panes = sides.map((side, index) => {
+  const shapes = sides.map((side, index) => {
     const { width, height } = screen[SIZE_OF[side]];
     const cols = Math.max(1, Math.min(paneCols, Math.floor(width * 2 / state.cell.width)));
     const scale = cols * state.cell.width / width;
@@ -2485,6 +2514,8 @@ var layout = () => {
       left: LIST + 3 + index * (paneCols + 2)
     };
   });
+  const shrink = shrinkOf(shapes.map(({ width, rowPx }) => width * rowPx * (rows + 2 * TILE_ROWS) * 4));
+  const panes = shapes.map((shape) => ({ ...shape, shrink }));
   return {
     panes,
     rows,
@@ -2492,10 +2523,10 @@ var layout = () => {
     page: panes.length > 0 ? Math.min(...panes.map(({ visible }) => visible)) : 0
   };
 };
-var headingOf = ({ repository, branch, pullRequest, screens }) => {
+var headingOf = ({ repository, branch, pullRequest, headSha, screens }) => {
   const changed = screens.filter(({ status }) => status !== "unchanged").length;
   const name = repository.slice(repository.indexOf("/") + 1);
-  return `[${changed}/${screens.length}] ${name} ${pullRequest === void 0 ? branch : `#${pullRequest}`}`;
+  return `[${changed}/${screens.length}] ${name} ${pullRequest === void 0 ? branch || headSha.slice(0, 7) : `#${pullRequest}`}`;
 };
 var rowOf = ({ entry, screen }, selected) => {
   const highlight = selected ? "\x1B[7m" : "";
@@ -2519,9 +2550,9 @@ var listText = () => {
 };
 var infoOf = (maxY, page) => {
   const { entry, screen } = current();
-  if ("error" in entry) return `\u8AAD\u3081\u306A\u3044: ${entry.error}`;
+  if ("error" in entry) return `\u8AAD\u3081\u306A\u3044: ${entry.error}\u3002\u4E0D\u8981\u306A\u3089\u6D88\u305B\u307E\u3059: ${entry.dir}`;
   const { branch, baseSha, headSha } = entry.run;
-  const source = `${branch}  ${baseSha.slice(0, 7)}..${headSha.slice(0, 7)}`;
+  const source = `${branch || "\uFF08\u30D6\u30E9\u30F3\u30C1\u306A\u3057\uFF09"}  ${baseSha.slice(0, 7)}..${headSha.slice(0, 7)}`;
   if (!screen) return `${state.notice}  ${source}`;
   const regions = screen.diffRegions;
   const passed = state.y >= maxY ? regions.length : regions.filter((y) => y <= state.y + page / 3 + 1).length;
@@ -2576,7 +2607,7 @@ var jump = (direction, first = false) => {
     state.y = target;
     return;
   }
-  if (!first) state.notice = "\u3053\u308C\u4EE5\u4E0A\u306E\u5DEE\u5206\u306F\u306A\u3044";
+  if (!first) state.notice = "\u3053\u308C\u4EE5\u4E0A\u306E\u5DEE\u5206\u306F\u3042\u308A\u307E\u305B\u3093";
 };
 var reset = () => {
   state.pictures.clear();
@@ -2595,18 +2626,29 @@ var selectWork = (direction) => {
   const entry = entries[entries.indexOf(current().entry) + direction];
   if (entry) select(firstItemOf(entry));
 };
+var sourceProblem = ({ gitDir, baseSha, headSha }) => {
+  if (!existsSync(gitDir)) return `\u30EA\u30DD\u30B8\u30C8\u30EA\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093: ${gitDir}`;
+  const checks = [baseSha, headSha].map((sha) => spawnSync3("git", [`--git-dir=${gitDir}`, "cat-file", "-e", `${sha}^{commit}`]));
+  const failed = checks.find(({ error }) => error);
+  if (failed) return `git \u3092\u5B9F\u884C\u3067\u304D\u307E\u305B\u3093: ${failed.error.message}`;
+  return checks.some(({ status }) => status !== 0) ? "\u30B3\u30DF\u30C3\u30C8\u304C\u624B\u5143\u306B\u3042\u308A\u307E\u305B\u3093\u3002git fetch \u3092\u8A66\u3057\u3066\u304F\u3060\u3055\u3044" : void 0;
+};
 var showSource = () => {
   const { entry } = current();
   if (!("run" in entry)) return;
   const { gitDir, baseSha, headSha } = entry.run;
+  const problem = sourceProblem(entry.run);
+  if (problem) {
+    state.notice = problem;
+    return;
+  }
   leave();
   state.external = true;
   const { status, stderr, error } = spawnSync3(
     "git",
     [
+      "--paginate",
       `--git-dir=${gitDir}`,
-      "-c",
-      "core.pager=less -R",
       "-c",
       "color.ui=always",
       "diff",
@@ -2617,12 +2659,12 @@ var showSource = () => {
       headSha,
       "--"
     ],
-    { stdio: ["inherit", "inherit", "pipe"], encoding: "utf8", env: { ...process.env, LESS: process.env.LESS ?? "R" } }
+    { stdio: ["inherit", "inherit", "pipe"], encoding: "utf8", env: { ...process.env, GIT_PAGER: "less -R -+F" } }
   );
   enter();
   setTimeout(() => state.external = false, 100);
   if (error) state.notice = `git \u3092\u5B9F\u884C\u3067\u304D\u307E\u305B\u3093: ${error.message}`;
-  if (status) state.notice = stderr.trim().split("\n")[0] || `git diff \u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08\u7D42\u4E86\u30B3\u30FC\u30C9 ${status}\uFF09`;
+  if (status) state.notice = `\u30BD\u30FC\u30B9\u306E\u5DEE\u5206\u3092\u51FA\u305B\u307E\u305B\u3093: ${stderr.trim().split("\n")[0] || `\u7D42\u4E86\u30B3\u30FC\u30C9 ${status}`}`;
 };
 var openReport = () => {
   const { entry } = current();
@@ -2696,7 +2738,7 @@ var { supported, cell } = await probe(temporary);
 if (!supported || !cell) {
   leave();
   const reason = `\u753B\u50CF: ${supported ? "\u5BFE\u5FDC" : "\u5FDC\u7B54\u306A\u3057"}\u3001\u6587\u5B57\u30B5\u30A4\u30BA: ${cell ? "\u53D6\u5F97" : "\u5FDC\u7B54\u306A\u3057"}`;
-  const hint = process.env.HERDR_ENV ? "herdr 0.7 \u7CFB\u3067\u306F config.toml \u306E [experimental] \u306B kitty_graphics = true \u304C\u8981\u308A\u307E\u3059\uFF080.9 \u7CFB\u3067\u306F\u65E2\u5B9A\u3067\u6709\u52B9\uFF09" : "Ghostty \u3067\u76F4\u63A5\u958B\u3044\u3066\u304F\u3060\u3055\u3044";
+  const hint = process.env.HERDR_ENV ? "herdr 0.7 \u7CFB\u3067\u306F ~/.config/herdr/config.toml \u306E [experimental] \u306B kitty_graphics = true \u3092\u8DB3\u3057\u3001herdr server reload-config \u3092\u5B9F\u884C\u3057\u3066\u304B\u3089\u3001\u3064\u306A\u304E\u76F4\u3057\u3066\u65B0\u3057\u3044\u30DA\u30A4\u30F3\u3067\u958B\u3044\u3066\u304F\u3060\u3055\u3044\u3002\u76F4\u3089\u306A\u3051\u308C\u3070\u3001herdr \u3092\u901A\u3055\u305A Ghostty \u3067\u958B\u3044\u3066\u304F\u3060\u3055\u3044" : "Kitty graphics protocol \u306B\u5BFE\u5FDC\u3057\u305F\u30BF\u30FC\u30DF\u30CA\u30EB\uFF08Ghostty \u306A\u3069\uFF09\u3067\u3001tmux \u306A\u3069\u3092\u901A\u3055\u305A\u306B\u958B\u3044\u3066\u304F\u3060\u3055\u3044";
   console.error(`\u3053\u306E\u30BF\u30FC\u30DF\u30CA\u30EB\u3067\u306F\u753B\u50CF\u3092\u8868\u793A\u3067\u304D\u307E\u305B\u3093\uFF08${reason}\uFF09\u3002${hint}`);
   process.exit(1);
 }

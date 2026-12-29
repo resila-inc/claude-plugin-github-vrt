@@ -49,6 +49,7 @@ const added = image(400, 900, pattern(160, 8))
 const removed = image(400, 900, pattern(200, 8))
 const tallBase = image(1280, 6000, pattern(40, 2))
 const tallHead = image(1280, 6000, pattern(120, 2))
+const dense = image(2880, 9000, pattern(80, 1))
 const blank = image(400, 2400, white)
 
 const sizeOf = ({ width, height }) => ({ width, height })
@@ -129,6 +130,7 @@ function saveRun(state, id, { screens, repo = work, ...overrides }) {
     savedAt: '2026-01-01T00:00:00.000Z',
     title: id,
     repository: `acme/${id}`,
+    identity: `example.com/acme/${id}`,
     gitDir: repo.gitDir,
     branch: repo.branch,
     baseSha: repo.baseSha,
@@ -391,6 +393,23 @@ describe('view', { concurrency: true }, () => {
       assert.deepEqual(covered.map((rows) => rows.size), [6000, 6000])
     })
 
+    test('高解像度の画像は縮めて送り、保持の上限を守る', async () => {
+      const state = stateOf('dense', { alpha: { screens: [changed('dense', dense, dense, { diffRegions: [] })] } })
+      const result = await drive('dense', state, { steps: [{ keys: 'd' }, { keys: 'G' }] })
+      assertWithinLimits(result)
+      const [first] = framesOf(result.text).flatMap(commandsOf).filter((c) => c.a === 't')
+      assert.equal(Number(first.s), 1440)
+      const pixels = result.tile(first.i)
+      const averaged = [2, 2, 2, 3].map((_, channel) => {
+        const at = (x, y) => dense.data[(y * dense.width + x) * 4 + channel]
+        return Math.round((at(100, 20) + at(101, 20) + at(100, 21) + at(101, 21)) / 4)
+      })
+      const row = 10 * 1440 * 4 + 50 * 4
+      averaged.forEach((value, channel) => assert.ok(Math.abs(pixels[row + channel] - value) <= 4, `${channel}: ${pixels[row + channel]} と ${value}`))
+      const bottom = commandsOf(framesOf(result.text).at(-1)).filter((c) => c.a === 'p')
+      assert.ok(bottom.length > 0 && bottom.every((p) => p.row + Number(p.r) - 1 <= ROWS - 1))
+    })
+
     test('中身が同じ断片でも、先頭・中央・末尾の 4096 バイトの組が重ならない', async () => {
       const state = stateOf('blank', { alpha: { screens: [changed('blank', blank, blank, { diffRegions: [] })] } })
       const result = await drive('blank', state, { steps: [{ keys: 'G' }, { keys: '2' }] })
@@ -406,6 +425,11 @@ describe('view', { concurrency: true }, () => {
   })
 
   describe('端末の大きさが変わる場合', () => {
+    test('80 桁でも終わり方が見える', async () => {
+      const result = await drive('narrow', stateOf('narrow', twoWorks()), { steps: [{ resize: [80, 20] }] })
+      assert.match(shown(result, 1), /q 終了.*o レポート/)
+    })
+
     test('狭いと案内を出し、広げると画像を送り直す。文字の大きさは ioctl でも取れる', async () => {
       const state = stateOf('resize', twoWorks())
       const result = await drive('resize', state, { size: false, steps: [{ resize: [70, 20] }, { resize: [COLS, ROWS] }] })
@@ -447,7 +471,7 @@ describe('view', { concurrency: true }, () => {
       assert.match(shown(result, 0), /読めない: 画像が壊れています/)
       visible(result, 1, [base, head])
       const reasons = [2, 4, 6].map((step) => screenOf(lastFrame(result, step))[0]).join('\n')
-      for (const reason of [/key にパスの区切り/, /SHA が 16 進ではありません/, /run\.json を読めません/]) assert.match(reasons, reason)
+      for (const reason of [/画面名に \/ が入っています/, /SHA が不正です/, /run\.json を読めません。不要なら消せます: .*json/]) assert.match(reasons, reason)
       for (const step of [2, 4, 6]) assert.ok(!lastFrame(result, step).includes('a=p'))
       assert.equal(shown(result, 0).match(/読めない: /g).length, 5)
       assert.ok(!readFileSync(log, 'utf8').includes('--output'))
@@ -470,18 +494,28 @@ describe('view', { concurrency: true }, () => {
     })
   })
 
+  describe('ブランチ名が無い場合', () => {
+    test('見出しに変更後の SHA を出す', async () => {
+      const state = stateOf('detached', { alpha: { branch: '', screens: [changed('home', base, head)] } })
+      const result = await drive('detached', state)
+      assert.ok(shown(result, 0).includes(`alpha ${work.headSha.slice(0, 7)}`))
+    })
+  })
+
   describe('s を押した場合', () => {
     test('ソースの差分を出してから一覧へ戻る', async () => {
       const state = stateOf('source', { alpha: { screens: [changed('home', base, head)] } })
-      const result = await drive('source', state, { steps: [{ keys: 's', until: 'diff --git' }] })
+      const steps = [{ keys: 's', until: 'diff --git', redraws: false }, { keys: 'q' }]
+      const result = await drive('source', state, { env: { LESS: '-FRX', TERM: 'xterm-256color' }, steps })
       assert.match(result.text.replace(/\x1b\[[\d;]*m/g, ''), /\+after/)
-      visible(result, 1, [base, head])
+      assert.equal(framesOf(result.upTo(1)).length, framesOf(result.upTo(0)).length, 'q を押す前に一覧へ戻った')
+      visible(result, 2, [base, head])
     })
 
     test('コミットが無ければ理由を情報行に出す', async () => {
       const state = stateOf('nocommit', { alpha: { headSha: 'deadbeef'.repeat(5), screens: [changed('home', base, head)] } })
       const result = await drive('nocommit', state, { steps: [{ keys: 's' }] })
-      assert.match(screenOf(lastFrame(result, 1))[0], /fatal: /)
+      assert.match(screenOf(lastFrame(result, 1))[0], /コミットが手元にありません。git fetch/)
     })
   })
 
@@ -509,7 +543,7 @@ describe('view', { concurrency: true }, () => {
     test('画像の応答が無い端末では案内を出して 1 で終わる', async () => {
       const result = await drive('nographics', stateOf('nographics', twoWorks()), { graphics: false })
       assert.equal(result.status, 1)
-      assert.match(result.text, /このターミナルでは画像を表示できません（画像: 応答なし、文字サイズ: 取得）。Ghostty/)
+      assert.match(result.text, /このターミナルでは画像を表示できません（画像: 応答なし、文字サイズ: 取得）。Kitty graphics protocol/)
       assert.deepEqual(result.leftovers(), [])
     })
 

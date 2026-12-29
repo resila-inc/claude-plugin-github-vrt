@@ -6,21 +6,27 @@ import { join } from 'node:path'
 export type Cell = { width: number; height: number }
 
 /** 画像 1 枚を表示する面。rowPx は端末の 1 行にあたる画像の縦 px。 */
-export type Pane = { side: string; width: number; height: number; cols: number; rowPx: number }
+export type Pane = { side: string; width: number; height: number; cols: number; rowPx: number; shrink: number }
 
-/** 面を 8 行ずつに区切った断片と、そのうち画面に見える行の範囲（from から to）。 */
+/**
+ * 面を 8 行ずつに区切った断片と、そのうち画面に見える行の範囲（from から to）。
+ * startPx と sourcePx は元の画像の範囲、width と tilePx は 1/shrink に縮めて送る画素の大きさ。
+ */
 export type Tile = {
   key: string
   width: number
   cols: number
   startPx: number
+  sourcePx: number
+  sourceWidth: number
+  shrink: number
   tilePx: number
   from: number
   to: number
   row: number
 }
 
-const TILE_ROWS = 8
+export const TILE_ROWS = 8
 const STAMP_BITS = 24
 const WRITE_WAIT_MS = 2
 const WRITE_WAIT_LIMIT = 2500
@@ -71,7 +77,7 @@ export const place = (id: number, { width, cols, tilePx, from, to, row }: Tile, 
 }
 
 /** 縦に scroll px 送った面の、rows 行に見える断片。 */
-export const tilesOf = ({ side, width, height, cols, rowPx }: Pane, scroll: number, rows: number): Tile[] => {
+export const tilesOf = ({ side, width, height, cols, rowPx, shrink }: Pane, scroll: number, rows: number): Tile[] => {
   const total = Math.ceil(height / rowPx)
   const top = Math.min(Math.round(scroll / rowPx), total)
   const bottom = Math.min(top + rows, total)
@@ -80,10 +86,22 @@ export const tilesOf = ({ side, width, height, cols, rowPx }: Pane, scroll: numb
     const index = first + offset
     const startRow = index * TILE_ROWS
     const startPx = Math.round(startRow * rowPx)
-    const tilePx = Math.round((startRow + TILE_ROWS) * rowPx) - startPx
+    const sourcePx = Math.round((startRow + TILE_ROWS) * rowPx) - startPx
     const from = Math.max(top, startRow) - startRow
     const to = Math.min(bottom, startRow + TILE_ROWS) - startRow
-    return { key: `${side}:${cols}:${index}`, width, cols, startPx, tilePx, from, to, row: startRow + from - top }
+    return {
+      key: `${side}:${cols}:${shrink}:${index}`,
+      width: Math.floor(width / shrink),
+      tilePx: Math.max(1, Math.round(sourcePx / shrink)),
+      sourceWidth: width,
+      startPx,
+      sourcePx,
+      shrink,
+      cols,
+      from,
+      to,
+      row: startRow + from - top,
+    }
   })
 }
 
@@ -94,10 +112,26 @@ const stamp = (pixels: Buffer, id: number) =>
     pixels[offset] = (pixels[offset]! & 0xfe) | ((id >> bit) & 1)
   })
 
-/** 画像から断片の画素を切り出す。画像の下端より先は透明になる。 */
-export const tilePixels = (data: Buffer, { width, startPx, tilePx }: Tile, id: number) => {
+/** 元の画素を shrink 四方ずつ平均して縮める。 */
+const shrunk = (source: Buffer, { width, tilePx, sourcePx, sourceWidth, shrink }: Tile) => {
   const pixels = Buffer.alloc(width * tilePx * 4)
-  data.copy(pixels, 0, startPx * width * 4, (startPx + tilePx) * width * 4)
+  const area = shrink * shrink
+  const offsets = Array.from({ length: area }, (_, i) => (Math.floor(i / shrink) * sourceWidth + (i % shrink)) * 4)
+  pixels.forEach((_, index) => {
+    const pixel = index >> 2
+    const row = Math.min(sourcePx - shrink, Math.floor((Math.floor(pixel / width) * sourcePx) / tilePx))
+    const origin = (Math.max(0, row) * sourceWidth + (pixel % width) * shrink) * 4 + (index & 3)
+    pixels[index] = Math.round(offsets.reduce((sum, offset) => sum + (source[origin + offset] ?? 0), 0) / area)
+  })
+  return pixels
+}
+
+/** 画像から断片の画素を切り出す。画像の下端より先は透明になる。 */
+export const tilePixels = (data: Buffer, tile: Tile, id: number) => {
+  const { sourceWidth, startPx, sourcePx } = tile
+  const source = Buffer.alloc(sourceWidth * sourcePx * 4)
+  data.copy(source, 0, startPx * sourceWidth * 4, (startPx + sourcePx) * sourceWidth * 4)
+  const pixels = tile.shrink === 1 ? source : shrunk(source, tile)
   stamp(pixels, id)
   return pixels
 }

@@ -59,23 +59,26 @@ export async function saveRun(input: SaveRunInput) {
 async function readGit(repoDir: string) {
   const git = async (...args: string[]) =>
     (await promisify(execFile)('git', ['-C', repoDir, ...args])).stdout.trim()
-  const gitDir = await git('rev-parse', '--path-format=absolute', '--git-common-dir')
+  const gitDir = await git('rev-parse', '--path-format=absolute', '--git-common-dir').catch((error: unknown) => {
+    throw new Error(
+      `Git リポジトリではありません（${repoDir}）。--repo-dir で対象のリポジトリを指定してください。比較は成功しています`,
+      { cause: error },
+    )
+  })
   const branch = await git('branch', '--show-current')
   const origin = await git('config', '--default', '', '--get', 'remote.origin.url')
-  const repository = origin === '' ? basename(dirname(gitDir)) : repositoryOf(origin)
-  return { repository, gitDir, branch }
+  if (origin === '') return { repository: basename(dirname(gitDir)), identity: gitDir, gitDir, branch }
+  const identity = locationOf(origin)
+  return { repository: identity.split('/').filter(Boolean).slice(-2).join('/'), identity, gitDir, branch }
 }
 
-/** ホストと認証情報を含む部分を捨て、パスの末尾 2 要素だけを残す。 */
-const repositoryOf = (url: string) =>
-  url
-    .replace(url.includes('://') ? /^[^:]+:\/\/[^/]*/ : /^[^/]*:/, '')
-    .replace(/[?#].*$/, '')
-    .split('/')
-    .filter(Boolean)
-    .slice(-2)
-    .join('/')
-    .replace(/\.git$/, '')
+/** URL・scp 形式・パスの origin を、認証情報とポートを除いた「ホスト/パス」に揃える。 */
+const locationOf = (origin: string) => {
+  const url = origin.replace(/[?#].*$/, '').replace(/\/+$/, '').replace(/\.git$/, '')
+  return url.includes('://')
+    ? url.replace(/^[^:]+:\/\/(?:[^/]*@)?([^/:]*)(?::\d+)?/, '$1')
+    : url.replace(/^(?:[^/]*@)?([^/:]+):\/?/, '$1/')
+}
 
 function screensOf(report: CompareReport): SavedScreen[] {
   const unchanged = report.comparisons.filter(({ status }) => status === 'unchanged')
@@ -118,7 +121,8 @@ async function prune(root: string, saved: Run) {
   )
   const readable = entries.flatMap(({ path, run }) => (run ? [{ path, run }] : []))
   const isSuperseded = (run: StoredRun) =>
-    run.repository === saved.repository &&
+    run.id < saved.id &&
+    run.identity === saved.identity &&
     run.pullRequest === saved.pullRequest &&
     (saved.pullRequest !== undefined || (saved.branch !== '' && run.branch === saved.branch))
 
@@ -138,12 +142,12 @@ async function prune(root: string, saved: Run) {
   )
 }
 
-type StoredRun = Pick<Run, 'repository' | 'branch' | 'pullRequest' | 'savedAt'>
+type StoredRun = Pick<Run, 'id' | 'identity' | 'branch' | 'pullRequest' | 'savedAt'>
 
 const isStoredRun = (value: unknown): value is StoredRun => {
   if (typeof value !== 'object' || value === null) return false
-  const { repository, branch, savedAt } = value as Record<string, unknown>
-  return [repository, branch, savedAt].every((field) => typeof field === 'string')
+  const { id, identity, branch, savedAt } = value as Record<string, unknown>
+  return [id, identity, branch, savedAt].every((field) => typeof field === 'string')
 }
 
 async function readRun(directory: string) {

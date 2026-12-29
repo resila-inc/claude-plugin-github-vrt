@@ -22,7 +22,8 @@ const USAGE = `使い方:
   --color-threshold: 無視する色の差（0〜1）。描画の揺らぎで色がわずかに変わる環境で上げる
   --out に前回のファイルがあれば、比較の前に消す（失敗時に古い結果を残さない）
   --comment: PR コメントの本文 comment.md と画像を書き出す。空でないディレクトリなら失敗にする
-  --save: 結果を保存する（$GITHUB_VRT_STATE_DIR か ~/.local/state/github-vrt の runs）。同じ PR かブランチの
+  --save: 結果を保存する（$GITHUB_VRT_STATE_DIR/runs、
+    $XDG_STATE_HOME/github-vrt/runs、~/.local/state/github-vrt/runs の順に決める）。同じ PR かブランチの
     前回分と、新しい順で 20 件を超える分は消す。保存に失敗しても終了コードは変えない
   --base-sha・--head-sha: 比べたコミット（7〜40 桁の 16 進）。--save では必須
   --pr: PR 番号。--repo-dir: 対象のリポジトリ（既定はカレント）

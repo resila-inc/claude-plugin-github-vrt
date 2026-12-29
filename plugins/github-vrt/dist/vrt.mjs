@@ -3328,13 +3328,22 @@ async function saveRun(input) {
 }
 async function readGit(repoDir) {
   const git = async (...args) => (await promisify(execFile)("git", ["-C", repoDir, ...args])).stdout.trim();
-  const gitDir = await git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  const gitDir = await git("rev-parse", "--path-format=absolute", "--git-common-dir").catch((error) => {
+    throw new Error(
+      `Git \u30EA\u30DD\u30B8\u30C8\u30EA\u3067\u306F\u3042\u308A\u307E\u305B\u3093\uFF08${repoDir}\uFF09\u3002--repo-dir \u3067\u5BFE\u8C61\u306E\u30EA\u30DD\u30B8\u30C8\u30EA\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u6BD4\u8F03\u306F\u6210\u529F\u3057\u3066\u3044\u307E\u3059`,
+      { cause: error }
+    );
+  });
   const branch = await git("branch", "--show-current");
   const origin = await git("config", "--default", "", "--get", "remote.origin.url");
-  const repository = origin === "" ? basename(dirname(gitDir)) : repositoryOf(origin);
-  return { repository, gitDir, branch };
+  if (origin === "") return { repository: basename(dirname(gitDir)), identity: gitDir, gitDir, branch };
+  const identity = locationOf(origin);
+  return { repository: identity.split("/").filter(Boolean).slice(-2).join("/"), identity, gitDir, branch };
 }
-var repositoryOf = (url) => url.replace(url.includes("://") ? /^[^:]+:\/\/[^/]*/ : /^[^/]*:/, "").replace(/[?#].*$/, "").split("/").filter(Boolean).slice(-2).join("/").replace(/\.git$/, "");
+var locationOf = (origin) => {
+  const url = origin.replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/\.git$/, "");
+  return url.includes("://") ? url.replace(/^[^:]+:\/\/(?:[^/]*@)?([^/:]*)(?::\d+)?/, "$1") : url.replace(/^(?:[^/]*@)?([^/:]+):\/?/, "$1/");
+};
 function screensOf(report) {
   const unchanged = report.comparisons.filter(({ status }) => status === "unchanged");
   return [...differencesOf(report), ...unchanged].map((comparison) => {
@@ -3370,7 +3379,7 @@ async function prune(root, saved) {
     }))
   );
   const readable = entries.flatMap(({ path, run }) => run ? [{ path, run }] : []);
-  const isSuperseded = (run) => run.repository === saved.repository && run.pullRequest === saved.pullRequest && (saved.pullRequest !== void 0 || saved.branch !== "" && run.branch === saved.branch);
+  const isSuperseded = (run) => run.id < saved.id && run.identity === saved.identity && run.pullRequest === saved.pullRequest && (saved.pullRequest !== void 0 || saved.branch !== "" && run.branch === saved.branch);
   const superseded = readable.filter(({ run }) => isSuperseded(run));
   const overflow = readable.filter(({ run }) => !isSuperseded(run)).sort((a, b) => b.run.savedAt.localeCompare(a.run.savedAt)).slice(KEPT_RUNS - 1);
   const unreadable = await Promise.all(
@@ -3384,8 +3393,8 @@ async function prune(root, saved) {
 }
 var isStoredRun = (value) => {
   if (typeof value !== "object" || value === null) return false;
-  const { repository, branch, savedAt } = value;
-  return [repository, branch, savedAt].every((field) => typeof field === "string");
+  const { id, identity, branch, savedAt } = value;
+  return [id, identity, branch, savedAt].every((field) => typeof field === "string");
 };
 async function readRun(directory) {
   try {
@@ -3419,7 +3428,8 @@ var USAGE = `\u4F7F\u3044\u65B9:
   --color-threshold: \u7121\u8996\u3059\u308B\u8272\u306E\u5DEE\uFF080\u301C1\uFF09\u3002\u63CF\u753B\u306E\u63FA\u3089\u304E\u3067\u8272\u304C\u308F\u305A\u304B\u306B\u5909\u308F\u308B\u74B0\u5883\u3067\u4E0A\u3052\u308B
   --out \u306B\u524D\u56DE\u306E\u30D5\u30A1\u30A4\u30EB\u304C\u3042\u308C\u3070\u3001\u6BD4\u8F03\u306E\u524D\u306B\u6D88\u3059\uFF08\u5931\u6557\u6642\u306B\u53E4\u3044\u7D50\u679C\u3092\u6B8B\u3055\u306A\u3044\uFF09
   --comment: PR \u30B3\u30E1\u30F3\u30C8\u306E\u672C\u6587 comment.md \u3068\u753B\u50CF\u3092\u66F8\u304D\u51FA\u3059\u3002\u7A7A\u3067\u306A\u3044\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u306A\u3089\u5931\u6557\u306B\u3059\u308B
-  --save: \u7D50\u679C\u3092\u4FDD\u5B58\u3059\u308B\uFF08$GITHUB_VRT_STATE_DIR \u304B ~/.local/state/github-vrt \u306E runs\uFF09\u3002\u540C\u3058 PR \u304B\u30D6\u30E9\u30F3\u30C1\u306E
+  --save: \u7D50\u679C\u3092\u4FDD\u5B58\u3059\u308B\uFF08$GITHUB_VRT_STATE_DIR/runs\u3001
+    $XDG_STATE_HOME/github-vrt/runs\u3001~/.local/state/github-vrt/runs \u306E\u9806\u306B\u6C7A\u3081\u308B\uFF09\u3002\u540C\u3058 PR \u304B\u30D6\u30E9\u30F3\u30C1\u306E
     \u524D\u56DE\u5206\u3068\u3001\u65B0\u3057\u3044\u9806\u3067 20 \u4EF6\u3092\u8D85\u3048\u308B\u5206\u306F\u6D88\u3059\u3002\u4FDD\u5B58\u306B\u5931\u6557\u3057\u3066\u3082\u7D42\u4E86\u30B3\u30FC\u30C9\u306F\u5909\u3048\u306A\u3044
   --base-sha\u30FB--head-sha: \u6BD4\u3079\u305F\u30B3\u30DF\u30C3\u30C8\uFF087\u301C40 \u6841\u306E 16 \u9032\uFF09\u3002--save \u3067\u306F\u5FC5\u9808
   --pr: PR \u756A\u53F7\u3002--repo-dir: \u5BFE\u8C61\u306E\u30EA\u30DD\u30B8\u30C8\u30EA\uFF08\u65E2\u5B9A\u306F\u30AB\u30EC\u30F3\u30C8\uFF09

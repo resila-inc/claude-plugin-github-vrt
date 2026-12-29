@@ -63,6 +63,11 @@ for (const command of [
   'git push origin HEAD --tags',
   'git --no-pager -c a=b push 2>&1 | tail -3',
   'if true; then git push; fi',
+  'git add . && \\\n  git commit -m "x" && \\\n  git push',
+  "# don't use main\ngh pr create --title 'x' --body 'y'",
+  "echo done # it's ok\ngit push && echo 'done'",
+  'URL="$(gh pr create --title "a b" --fill)"',
+  'echo "$(git push 2>&1)"',
   `git commit -m "$(cat <<'EOF'\nfix: don't use "x\nEOF\n)" && git push`,
 ]) {
   test(`画面のファイルが変わっていれば知らせる: ${JSON.stringify(command)}`, () => {
@@ -81,6 +86,10 @@ for (const command of [
   'git push --dry-run',
   'git push origin :refs/github-vrt/pr-5',
   'gh pr create --web',
+  '# git push',
+  'git push origin --tags # リリースの印',
+  'git push origin --tags 2>&1 | tail -3',
+  'git push origin :old 2>&1',
   "cat > notes.md <<'EOF'\ngit push\nEOF",
   'grep -E "(git push|x)" README.md',
 ]) {

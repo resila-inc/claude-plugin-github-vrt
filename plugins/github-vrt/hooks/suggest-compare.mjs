@@ -4,10 +4,13 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { text } from 'node:stream/consumers'
 
-const HEREDOC = /<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)?\s*\2(?=\s|\)|$)/g
-const TOKEN = /[\n;&|()]+|(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s;&|()"'\\])+/g
+const HEREDOC = /<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)?[ \t]*\2(?=\s|\)|$)/g
+const LINE_CONTINUATION = /\\\n/g
+const TOKEN = /(?<![^\s;&|()])#[^\n]*|[\n;&|()]+|(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s;&|()"'\\])+/g
 const SEPARATOR = /^[\n;&|()]/
 const QUOTE = /"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g
+const QUOTED_SUBSTITUTION = /"[^"]*?\$\(([\s\S]*)"/
+const REDIRECT = /^\d*[<>]/
 const PREFIX = /^(?:\w+=.*|env|time|command|if|then|else|do|!|\{)$/s
 const GIT_OPTIONS_WITH_VALUE = ['-C', '-c']
 const PUSH_WITHOUT_UPDATE = ['--delete', '-d', '--dry-run', '-n', '--help', '-h']
@@ -17,19 +20,23 @@ const TEST_FILE = /\.(?:test|spec)\./
 const ACTION = 'claude-plugin-github-vrt@'
 const DEFAULT_BRANCHES = ['origin/HEAD', 'origin/main', 'origin/master']
 
-/** シェルのコマンド列を、heredoc の本文を除き、引用符を外した単語の並びに分ける。 */
+/** シェルのコマンド列を、heredoc の本文とコメントを除き、引用符を外した単語の並びに分ける。 */
 function split_commands(source) {
   const commands = [[]]
-  for (const token of source.replace(HEREDOC, '$3').match(TOKEN) ?? []) {
+  const nested = []
+  for (const token of source.replace(HEREDOC, '$3').replace(LINE_CONTINUATION, ' ').match(TOKEN) ?? []) {
+    if (token.startsWith('#')) continue
+    const substitution = token.match(QUOTED_SUBSTITUTION)?.[1]
+    if (substitution) nested.push(...split_commands(substitution))
     if (SEPARATOR.test(token)) commands.push([])
     else commands.at(-1).push(token.replace(QUOTE, (_, double, single, escaped) => double ?? single ?? escaped))
   }
-  return commands.map((words) => words.slice(words.findIndex((word) => !PREFIX.test(word))))
+  return [...commands.map((words) => words.slice(words.findIndex((word) => !PREFIX.test(word)))), ...nested]
 }
 
 function is_branch_update(args) {
   if (args.some((arg) => PUSH_WITHOUT_UPDATE.includes(arg))) return false
-  const refs = args.filter((arg) => !arg.startsWith('-')).slice(1)
+  const refs = args.filter((arg) => !arg.startsWith('-') && !REDIRECT.test(arg)).slice(1)
   return refs.length > 0 ? refs.some((ref) => !ref.startsWith(':')) : !args.includes('--tags')
 }
 

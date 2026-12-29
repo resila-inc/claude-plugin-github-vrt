@@ -63,6 +63,7 @@ npm では `npm run visual:capture -- --out <ディレクトリ>` のように `
 - 一覧画面が 1 つも開かれず、アクセスも無い状態が 30 分続くと、サーバーは終了する。次の比較でまた起動し、新しいタブで開く
 - 閉じた後に見直すには、下の `runs/` の中にある各比較の `report.html` を直接開く
 - 既定のブラウザで開く。環境変数 `GITHUB_VRT_BROWSER` に実行ファイルを指定すると、一覧画面へ移る HTML ファイルのパスを渡して実行する（引数は付けられない）。`CI` か `SSH_CONNECTION` が設定された環境では、ブラウザを開かず、開いている一覧画面に新着も出さない（`GITHUB_VRT_BROWSER` があるときは除く）
+- snap 版のブラウザ（Ubuntu の既定の Firefox など）は、隠しディレクトリにある受け渡しのファイルを読めず、一覧画面が開かない。`GITHUB_VRT_STATE_DIR` に `~/github-vrt` のような隠しでない場所を指定する
 - 画像・HTML と、比較の情報（見出し・リポジトリの名前と場所・ブランチ名・PR 番号・コミットの SHA）を `~/.local/state/github-vrt/runs/` に、本人だけが読める権限で残す。`XDG_STATE_HOME` があればその下の `github-vrt/runs/`、`GITHUB_VRT_STATE_DIR` があればその下の `runs/` に置く。同じ PR（PR が無ければ同じブランチ）は最新の 1 件、全体で 20 件まで。比較を消すには `runs/` を消す
 
 ## 比較だけを使う

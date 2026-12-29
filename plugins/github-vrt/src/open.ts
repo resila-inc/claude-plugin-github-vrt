@@ -129,7 +129,7 @@ const announce = async (id: string, retries = 4): Promise<Reply> => {
   await ensureServer()
   const reply = await requestControl('POST', '/announce', { id })
   if (reply?.status === 200) return reply
-  if (reply || retries === 0) throw new Error('一覧画面のサーバーが応答しません。もう一度実行してください')
+  if ((reply && reply.status !== 503) || retries === 0) throw new Error('一覧画面のサーバーが応答しません。もう一度実行してください')
   return announce(id, retries - 1)
 }
 

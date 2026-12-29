@@ -2682,7 +2682,7 @@ var announce = async (id, retries = 4) => {
   await ensureServer();
   const reply = await requestControl("POST", "/announce", { id });
   if (reply?.status === 200) return reply;
-  if (reply || retries === 0) throw new Error("\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u304C\u5FDC\u7B54\u3057\u307E\u305B\u3093\u3002\u3082\u3046\u4E00\u5EA6\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044");
+  if (reply && reply.status !== 503 || retries === 0) throw new Error("\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u304C\u5FDC\u7B54\u3057\u307E\u305B\u3093\u3002\u3082\u3046\u4E00\u5EA6\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044");
   return announce(id, retries - 1);
 };
 async function openRun(id) {

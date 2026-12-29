@@ -219,7 +219,8 @@ describe('--save', () => {
   })
 
   test('リポジトリの所有者が違うときは、git の示す理由と対処をそのまま出す', () => {
-    const result = compare(temp(), { extraEnv: { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' } })
+    const extraEnv = { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
+    const result = compare(temp(), { extraEnv })
     assert.equal(result.status, 0)
     assert.match(result.stderr, /保存に失敗: [\s\S]*dubious ownership[\s\S]*safe\.directory/)
     assert.doesNotMatch(result.stderr, /Git リポジトリではありません/)

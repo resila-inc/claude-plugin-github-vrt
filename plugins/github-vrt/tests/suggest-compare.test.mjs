@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
+
+const HOOK = path.join(import.meta.dirname, '../hooks/suggest-compare.mjs')
+const root = mkdtempSync(path.join(tmpdir(), 'suggest-compare-'))
+after(() => rmSync(root, { recursive: true, force: true }))
+
+function repository(name, files) {
+  const dir = path.join(root, name)
+  mkdirSync(dir)
+  const git = (...args) =>
+    execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', ...args], { stdio: 'ignore' })
+  git('init', '-q')
+  git('commit', '-q', '--allow-empty', '-m', 'base')
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+    writeFileSync(path.join(dir, file), content)
+  }
+  git('add', '-A')
+  git('commit', '-q', '--allow-empty', '-m', 'change')
+  return dir
+}
+
+const screen = repository('screen', { 'src/Top.tsx': '' })
+const spaced = repository('with space', { 'src/top.css.ts': '' })
+const server = repository('server', { 'src/api.ts': '', 'README.md': '', 'src/Top.test.tsx': '' })
+const automated = repository('automated', {
+  'src/Top.tsx': '',
+  '.github/workflows/vrt.yml': '- uses: resila-inc/claude-plugin-github-vrt@0123456',
+})
+
+function run(command, { cwd = screen, ...rest } = {}) {
+  const { status, stdout, stderr } = spawnSync('node', [HOOK], {
+    input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd, ...rest }),
+    encoding: 'utf8',
+  })
+  assert.equal(status, 0, stderr)
+  return stdout === '' ? null : JSON.parse(stdout).hookSpecificOutput.additionalContext
+}
+
+for (const command of [
+  'gh pr create --title x --body y',
+  'git push',
+  'git push -u origin feature/x',
+  'git add -A && git commit -m x && git push',
+  'GH_TOKEN=x gh pr create --fill',
+  'npm test\ngit push origin HEAD',
+]) {
+  test(`画面のファイルが変わっていれば知らせる: ${JSON.stringify(command)}`, () => {
+    assert.match(run(command), /github-vrt:compare/)
+  })
+}
+
+for (const command of [
+  'git status',
+  'gh pr view 5',
+  'echo "git push"',
+  'git commit -m "gh pr create の説明"',
+  'git stash push',
+  'git push origin --delete feature/x',
+  'git push --tags',
+  'git push --dry-run',
+]) {
+  test(`PR を作りも更新もしないコマンドでは知らせない: ${JSON.stringify(command)}`, () => {
+    assert.equal(run(command), null)
+  })
+}
+
+test('画面のファイルが変わっていなければ知らせない', () => {
+  assert.equal(run('git push', { cwd: server }), null)
+})
+
+test('CI で自動投稿しているリポジトリでは知らせない', () => {
+  assert.equal(run('gh pr create --fill', { cwd: automated }), null)
+})
+
+for (const [title, command] of [
+  ['git -C', `git -C ${screen} push`],
+  ['cd', `cd ${screen} && git push`],
+  ['cd の後の改行', `cd ${screen}\ngh pr create --fill`],
+  ['空白を含むパスの cd', `cd "${spaced}" && git push`],
+  ['空白を含むパスの git -C', `git -C '${spaced}' push origin HEAD`],
+  ['相対パスの cd', 'cd ../screen && git push'],
+]) {
+  test(`コマンドが指すリポジトリで判断する: ${title}`, () => {
+    assert.match(run(command, { cwd: server }), /github-vrt:compare/)
+  })
+}
+
+test('リポジトリを特定できなければ、判断を Claude に任せて知らせる', () => {
+  assert.match(run('cd "$REPO" && git push', { cwd: server }), /github-vrt:compare/)
+})
+
+test('PR の作成と push を区別して伝える', () => {
+  assert.match(run('gh pr create --fill'), /PR を作った/)
+  assert.match(run('git push'), /開いている PR があり/)
+})
+
+test('サブエージェントには、実行ではなく報告を頼む', () => {
+  const text = run('git push', { agent_id: 'a1' })
+  assert.match(text, /最後の報告に含める/)
+  assert.doesNotMatch(text, /github-vrt:compare/)
+})

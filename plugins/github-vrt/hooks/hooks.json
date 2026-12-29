@@ -1,0 +1,17 @@
+{
+  "description": "PR の作成と push の後に、画面の比較を始めるよう Claude に知らせる",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/suggest-compare.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

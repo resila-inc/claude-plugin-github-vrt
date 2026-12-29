@@ -9,7 +9,7 @@
   "scripts": {
     "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/vrt.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "typecheck": "tsc",
-    "test": "bash tests/vrt.test.sh && bash tests/publish.test.sh",
+    "test": "bash tests/vrt.test.sh && bash tests/publish.test.sh && node --test tests/suggest-compare.test.mjs",
     "test:browser": "node --test tests/browser.test.mjs"
   },
   "devDependencies": {

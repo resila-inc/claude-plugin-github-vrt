@@ -1,6 +1,6 @@
 ---
 name: compare
-description: PR の変更前と変更後の画面を撮って比べ、差分のある画面だけを 1 ファイルの HTML にまとめ、承認を得て GitHub PR Artifacts に載せる。「VRT して」「画面の差分を見せて」「この PR で見た目が変わっていないか確かめて」と言われたとき、画面を変えた PR の確認に使う。
+description: PR の変更前と変更後の画面を撮って比べ、差分のある画面だけを GitHub PR Artifacts と PR コメントに載せる。画面の見た目が変わりうる PR を作った直後と、その PR に push した後に、頼まれなくても使う。「VRT して」「画面の差分を見せて」「この PR で見た目が変わっていないか確かめて」と言われたときにも使う。
 argument-hint: "[PR 番号]"
 ---
 
@@ -11,10 +11,12 @@ argument-hint: "[PR 番号]"
 
 ## 1. 対象を決める
 
+- `.github/workflows` に `claude-plugin-github-vrt@` を使うワークフローがあれば、CI が比べて載せる。ユーザーに頼まれたのでなければ、何もせずに終わる
 - `gh pr view [<PR>] --json number,baseRefName,headRefOid,url,state` で PR を確かめる。番号が無ければ、今のブランチの PR を探す
 - `state` が OPEN でなければ、何と何を比べるかをユーザーに尋ねる。マージ済みの PR は、下の求め方では変更前と変更後が同じコミットになりうる
 - PR が無ければ、変更後は作業ツリーの HEAD、`<base>` は既定ブランチとし、比較だけを行って手順 5 は省く
 - 変更後は PR の HEAD（`headRefOid`）。作業ツリーの HEAD が違う、または未コミットの変更があるときは、何を比べるかをユーザーに尋ねる
+- `gh pr-artifact list <PR> --commit <変更後の SHA> --json name` に `VRT` があれば、その版は載せ終わっている。撮り直しを頼まれたのでなければ、何もせずに終わる
 - 変更前は `git fetch origin <base>` の後の `git merge-base origin/<base> <変更後の SHA>`
 - 変更前と変更後の SHA が同じなら、比べるものが無いので、止まって報告する。「差分 0 件」とは報告しない
 
@@ -33,8 +35,10 @@ npm では `npm run visual:capture -- --out <ディレクトリ>` のように `
 - 1 画面でも撮れなければ、0 以外で終わる
 - 本番や共有の環境・データにつながない
 
-無ければ、取り決めを示して「撮影コマンドを作るか」を尋ねて**止まる**。すでに撮った PNG が 2 組あるなら、手順 4 から始められる。
-あれば、準備（ビルド・Docker など）を README と `--help` で確かめる。
+すでに撮った PNG が 2 組あるなら、手順 4 から始められる。
+撮影コマンドが無ければ、手順 3 の作業用のディレクトリに一時の撮影スクリプトを書き、上の取り決めどおりに撮る。リポジトリには何も足さない。変更後を 2 回撮って、差分が 0 件になることを確かめる。結果と一緒に、撮影コマンドをリポジトリに置くことを 1 行で勧める。
+本番や共有の環境・データにつながないと画面を出せないなら、撮らずに、撮れない理由を報告して終わる。
+撮影コマンドがあれば、準備（ビルド・Docker など）を README と `--help` で確かめる。
 
 ## 3. 変更前と変更後を撮る
 
@@ -63,25 +67,32 @@ node "${CLAUDE_PLUGIN_ROOT}/dist/vrt.mjs" --base <作業>/shots/base --head <作
 - PR の内容から、変わると予想できる画面
 - **予想していなかった画面**（意図しない崩れの候補）。予想したのに変わっていない画面があれば、それも書く
 
-差分が 0 件なら、そう報告して終わる。投稿は勧めない。
+差分が 0 件でも手順 5 に進む。前に載せた差分のコメントが残っていれば、「変更なし」に書き換えるため。
 
 ## 5. PR に載せる
 
-投稿すると、PR を見られる人の全員が画像を見られる。リポジトリの公開範囲（`gh repo view --json visibility`）と、画像に実在の人や顧客のデータが写りうるかを添えて、「この PR に載せてよいか」を尋ねて**止まる**。承認はその PR・その HTML に限る。
+次の**すべて**に当たるなら、尋ねずに載せる。1 つでも外れる、または判断できないときは、投稿すると誰が見られるかと外れた条件を示し、「この PR に載せてよいか」を尋ねて**止まる**。承認はその PR に限る。
 
-承認が出たら、まず PR の HEAD が変わっていないかを確かめる。撮った SHA と違えば、投稿せずに報告し、撮り直すかを尋ねる。
+- `gh repo view --json visibility -q .visibility` が `PRIVATE` か `INTERNAL`
+- 写っているのが、固定したダミーデータか、公開しているページの内容だけ。実在の人・顧客のデータや、本番・共有の環境の画面が写りえない
+- ユーザーが比較や投稿を断っていない
 
-```bash
-gh pr view <PR> --json headRefOid -q .headRefOid
-```
-
-同じなら、撮った SHA を明示して投稿する。`--commit` を省くと、撮影の後に push されたコミットの結果として載ってしまう。
+`gh pr-artifact --help` が失敗するなら、投稿せずに `gh extension install github/gh-pr-artifact` をユーザーに案内する。勝手に入れない。
 
 ```bash
-gh pr-artifact publish <PR> '<作業>/vrt.html#VRT' --commit <変更後の SHA（40 桁）>
-gh pr-artifact list <PR> --commit <変更後の SHA（40 桁）> --json name,type,commitOid,url
+BASE_DIR=<作業>/shots/base HEAD_DIR=<作業>/shots/head \
+BASE_SHA=<変更前の SHA（40 桁）> HEAD_SHA=<変更後の SHA（40 桁）> PR=<PR 番号> \
+GH_REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)" \
+COMMENT_AUTHOR="$(gh api user -q .login)" \
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/publish.sh"
 ```
 
-- `gh pr-artifact` が無ければ、`gh extension install github/gh-pr-artifact` をユーザーに案内する。勝手に入れない
-- 同じ名前で投稿し直すと、新しい版に置き換わる
-- 一覧に `VRT` があり、`commitOid` が撮った SHA と同じことを確かめて、URL を報告する。GitHub の PR Artifacts はプレビュー機能で、見る人が Feature Preview で有効にする必要がある
+手順 4 で `--min-diff-pixels` や `--color-threshold` を変えたなら、`MIN_DIFF_PIXELS`・`COLOR_THRESHOLD` に同じ値を渡す。
+
+- レポートを PR Artifacts に `VRT` の名前で載せ、変更前と変更後の画像を並べた PR コメントを 1 つだけ保つ。2 回目からは差し替える
+- コメントの画像は、対象のリポジトリの `refs/github-vrt/pr-<番号>` に push して置く。ブランチは作らない
+- PR の HEAD が撮った SHA と違えば、何も投稿せずにその旨を出す。今の HEAD で撮り直す
+- 差分が 0 件なら、前に載せたコメントを「変更なし」に書き換える。前のコメントが無ければ何も投稿しない
+- 0 以外で終わったら、投稿できたものとできなかったものを、出力のとおりに報告する
+
+載せたら、標準出力に出るコメントの URL と、`gh pr-artifact list <PR> --commit <変更後の SHA> --json name,url` の `VRT` の URL を報告する。PR Artifacts はプレビュー機能で、見る人が Feature Preview で有効にする必要がある。コメントの画像は、有効にしなくても見られる。

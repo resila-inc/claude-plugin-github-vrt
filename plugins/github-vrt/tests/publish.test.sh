@@ -168,6 +168,15 @@ reset; publish BASE_DIR="$T/one" HEAD_DIR="$T/b" >/dev/null
 check '削除だけなら、変更前の画像を変更前のコミットから見せる' \
   "$? $(body | grep -c '比較を開く') $(contains "$(body)" "/raw/$(stored '~1')/01.png)") $(git -C "$REMOTE" ls-tree --name-only "$(stored)")" '0 0 yes '
 
+reset; publish MIN_DIFF_PIXELS=50 >/dev/null
+check '無視する画素数を比較に渡す' "$? $(writes | wc -l | tr -d ' ')" '0 0'
+
+mkdir -p "$T/hooks"; printf '#!/bin/bash\nexit 1\n' | tee "$T/hooks/pre-commit" > "$T/hooks/pre-push"
+chmod +x "$T/hooks/pre-commit" "$T/hooks/pre-push"
+printf '[core]\nhooksPath = %s\n[commit]\ngpgSign = true\n[gpg]\nprogram = false\n' "$T/hooks" > "$T/gitconfig"
+reset; publish GH_TOKEN= GIT_CONFIG_GLOBAL="$T/gitconfig" COMMENT_AUTHOR=someone >/dev/null
+check '手元のログインで動き、利用者の git の hook と署名の設定に左右されない' "$? $(posted) $([ -n "$(stored)" ] && echo yes)" '0 1 yes'
+
 reset; publish COLOR_THRESHOLD=x >/dev/null
 check '色のしきい値が不正なら、何も書き込まずに失敗する' "$([ $? -ne 0 ] && echo yes) $(writes | wc -l | tr -d ' ')" 'yes 0'
 

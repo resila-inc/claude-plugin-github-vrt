@@ -11,7 +11,7 @@
     {
       "name": "github-vrt",
       "source": "./plugins/github-vrt",
-      "description": "PR の変更前後の画面を比べ、差分のある画面だけを 1 ファイルの HTML にまとめて GitHub PR Artifacts に載せる。",
+      "description": "PR の変更前後の画面を比べ、差分のある画面だけを GitHub PR Artifacts と PR コメントに載せる。",
       "category": "testing",
       "tags": [
         "vrt",

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 : "${BASE_DIR:?}" "${HEAD_DIR:?}" "${BASE_SHA:?}" "${HEAD_SHA:?}" "${PR:?}"
-: "${GH_TOKEN:?}" "${GH_REPO:?}" "${COMMENT_AUTHOR:?}"
+: "${GH_REPO:?}" "${COMMENT_AUTHOR:?}"
 
 fail() { echo "::error::$1"; exit 1; }
 
@@ -25,7 +25,7 @@ fi
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 node "$VRT" --base "$BASE_DIR" --head "$HEAD_DIR" --out "$T/vrt.html" --comment "$T/comment" \
-  --color-threshold "${COLOR_THRESHOLD:-0}" \
+  --color-threshold "${COLOR_THRESHOLD:-0}" ${MIN_DIFF_PIXELS:+--min-diff-pixels "$MIN_DIFF_PIXELS"} \
   --title "PR #$PR の画面の変更（${BASE_SHA:0:7} → ${HEAD_SHA:0:7}）"
 
 comments="$(gh api --paginate "repos/$GH_REPO/issues/$PR/comments?per_page=100")"
@@ -43,10 +43,12 @@ fi
 
 IMAGES="$T/images"
 
+image_git() { git -C "$IMAGES" -c core.hooksPath=/dev/null -c commit.gpgSign=false "$@"; }
+
 commit_side() {
   find "$IMAGES" -maxdepth 1 -name '*.png' -delete && cp -R "$T/comment/$1/." "$IMAGES" &&
-    git -C "$IMAGES" add -A &&
-    git -C "$IMAGES" -c user.name='github-actions[bot]' \
+    image_git add -A &&
+    image_git -c user.name='github-actions[bot]' \
       -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
       commit -q --allow-empty -m "$2"
 }
@@ -55,7 +57,7 @@ store_images() {
   git init -q "$IMAGES" &&
     commit_side before "PR #$PR の変更前 ($BASE_SHA)" &&
     commit_side after "PR #$PR の変更後 ($HEAD_SHA)" &&
-    git -C "$IMAGES" -c credential.helper= -c credential.helper='!gh auth git-credential' \
+    image_git -c credential.helper= -c credential.helper='!gh auth git-credential' \
       push -q --force "$SERVER/$GH_REPO.git" "HEAD:$IMAGE_REF"
 }
 
@@ -95,9 +97,9 @@ printf '%s\n%s\n\n<sub>比較したコミット: <code>%s</code> → <code>%s</c
 delete_comment() { gh api -X DELETE "repos/$GH_REPO/issues/comments/$1"; }
 
 if [ -n "$target" ]; then
-  gh api -X PATCH "repos/$GH_REPO/issues/comments/$target" -F "body=@$body" --silent
+  gh api -X PATCH "repos/$GH_REPO/issues/comments/$target" -F "body=@$body" --jq .html_url
 else
-  gh api -X POST "repos/$GH_REPO/issues/$PR/comments" -F "body=@$body" --silent
+  gh api -X POST "repos/$GH_REPO/issues/$PR/comments" -F "body=@$body" --jq .html_url
 fi
 
 for id in $(tail -n +2 <<<"$marked"); do delete_comment "$id"; done

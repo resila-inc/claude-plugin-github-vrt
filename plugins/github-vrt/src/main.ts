@@ -29,8 +29,8 @@ const USAGE = `使い方:
   --base-sha・--head-sha: 比べたコミット（7〜40 桁の 16 進）。--save では必須
   --pr: PR 番号。--repo-dir: 対象のリポジトリ（既定はカレント）
   --open: 保存した比較をブラウザの一覧画面に出す。--save が必須。画面を開いていれば新着が出て、
-    無ければ既定のブラウザで開く（GITHUB_VRT_BROWSER で開くコマンドを変えられる）。
-    CI と SSH の接続先では開かない。表示に失敗しても終了コードは変えない
+    無ければ既定のブラウザで開く（GITHUB_VRT_BROWSER で、開くのに使う実行ファイルを指定できる）。
+    CI と SSH の接続先では、GITHUB_VRT_BROWSER が無ければ何も表示しない。表示に失敗しても終了コードは変えない
   PR へ載せる: gh pr-artifact publish <PR> 'ファイル.html#VRT'`
 
 const STATUS_LABELS = { changed: '変更', added: '追加', removed: '削除', unchanged: '一致' } as const

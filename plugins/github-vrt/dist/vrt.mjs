@@ -2637,43 +2637,67 @@ var ensureServer = async () => {
   if (running && !isOlder(running.version, VERSION)) return;
   if (running) {
     await requestControl("POST", "/shutdown");
-    if (!await waitUntil(async () => !await serverStatus())) throw new Error("\u53E4\u3044\u30B5\u30FC\u30D0\u30FC\u304C\u7D42\u4E86\u3057\u307E\u305B\u3093");
+    const isReplaced = async () => {
+      const status = await serverStatus();
+      return !status || !isOlder(status.version, VERSION);
+    };
+    if (!await waitUntil(isReplaced)) {
+      throw new Error("\u4E00\u89A7\u753B\u9762\u306E\u53E4\u3044\u30B5\u30FC\u30D0\u30FC\u304C\u7D42\u4E86\u3057\u307E\u305B\u3093\u3002\u5C11\u3057\u5F85\u3063\u3066\u3001\u3082\u3046\u4E00\u5EA6\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044");
+    }
   }
   startServer();
-  if (!await waitUntil(async () => Boolean(await serverStatus()))) throw new Error("\u30B5\u30FC\u30D0\u30FC\u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093");
+  if (!await waitUntil(async () => Boolean(await serverStatus()))) {
+    throw new Error("\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093\u3002\u30DD\u30FC\u30C8 47831\u301C47835 \u304C\u7A7A\u3044\u3066\u3044\u308B\u304B\u78BA\u304B\u3081\u3066\u304F\u3060\u3055\u3044");
+  }
 };
-var launchBrowser = (url) => new Promise((done, reject) => {
-  const command = process.env.GITHUB_VRT_BROWSER || (process.platform === "darwin" ? "open" : "xdg-open");
-  const child = spawn(command, [url], { detached: true, stdio: "ignore" });
+var launcherOf = ({ url, page }) => {
+  const custom = process.env.GITHUB_VRT_BROWSER;
+  if (custom) return { command: custom, args: [page], input: "" };
+  if (process.platform !== "darwin") return { command: "xdg-open", args: [page], input: "" };
+  return { command: "osascript", args: ["-"], input: `open location "${url}"
+` };
+};
+var launchBrowser = (destination) => new Promise((done, reject) => {
+  const { command, args, input } = launcherOf(destination);
+  const child = spawn(command, args, { detached: true, stdio: ["pipe", "ignore", "ignore"] });
   const timer = setTimeout(() => {
     child.unref();
     done();
   }, WAIT_MS);
-  child.on("error", (error) => {
+  child.stdin.on("error", () => {
+  });
+  child.stdin.end(input);
+  child.on("error", (cause) => {
     clearTimeout(timer);
-    reject(error);
+    const message = `\u30D6\u30E9\u30A6\u30B6\u3092\u958B\u304F\u30B3\u30DE\u30F3\u30C9\uFF08${command}\uFF09\u3092\u5B9F\u884C\u3067\u304D\u307E\u305B\u3093\u3002GITHUB_VRT_BROWSER \u306B\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044`;
+    reject(new Error(message, { cause }));
   });
   child.on("exit", (code) => {
     clearTimeout(timer);
     if (code === 0) return done();
-    reject(new Error(`\u30D6\u30E9\u30A6\u30B6\u3092\u958B\u304F\u30B3\u30DE\u30F3\u30C9\u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08\u7D42\u4E86\u30B3\u30FC\u30C9 ${code}\uFF09`));
+    reject(new Error(`\u30D6\u30E9\u30A6\u30B6\u3092\u958B\u304F\u30B3\u30DE\u30F3\u30C9\uFF08${command}\uFF09\u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08\u7D42\u4E86\u30B3\u30FC\u30C9 ${code}\uFF09`));
   });
 });
+var announce = async (id, retries = 2) => {
+  await ensureServer();
+  const reply = await requestControl("POST", "/announce", { id });
+  if (reply?.status === 200) return reply;
+  if (reply || retries === 0) throw new Error("\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u304C\u5FDC\u7B54\u3057\u307E\u305B\u3093\u3002\u3082\u3046\u4E00\u5EA6\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044");
+  return announce(id, retries - 1);
+};
 async function openRun(id) {
   const { CI, SSH_CONNECTION, GITHUB_VRT_BROWSER } = process.env;
   if (!GITHUB_VRT_BROWSER && (CI || SSH_CONNECTION)) {
-    console.log("\u8868\u793A: \u3053\u306E\u74B0\u5883\u3067\u306F\u30D6\u30E9\u30A6\u30B6\u3092\u958B\u304D\u307E\u305B\u3093");
+    console.log("\u8868\u793A: \u7701\u7565\u3057\u307E\u3057\u305F\uFF08\u74B0\u5883\u5909\u6570 CI \u304B SSH_CONNECTION \u304C\u3042\u308B\u305F\u3081\uFF09");
     return;
   }
-  await ensureServer();
-  const reply = await requestControl("POST", "/announce", { id });
-  if (reply?.status !== 200) throw new Error("\u30B5\u30FC\u30D0\u30FC\u306B\u6BD4\u8F03\u3092\u77E5\u3089\u305B\u3089\u308C\u307E\u305B\u3093");
+  const reply = await announce(id);
   const result = JSON.parse(reply.body);
   if (result.delivered) {
-    console.log("\u8868\u793A: \u958B\u3044\u3066\u3044\u308B\u753B\u9762\u306B\u65B0\u7740\u3092\u51FA\u3057\u307E\u3057\u305F");
+    console.log("\u8868\u793A: \u958B\u3044\u3066\u3044\u308B\u4E00\u89A7\u753B\u9762\u306B\u65B0\u7740\u3092\u51FA\u3057\u307E\u3057\u305F");
     return;
   }
-  await launchBrowser(result.url);
+  await launchBrowser(result);
   console.log("\u8868\u793A: \u30D6\u30E9\u30A6\u30B6\u3067\u958B\u304D\u307E\u3057\u305F");
 }
 
@@ -2977,6 +3001,7 @@ a { color: var(--accent); }
 nav { flex: none; width: 260px; overflow: auto; border-right: 1px solid var(--line); background: var(--bg); }
 nav ul { margin: 0; padding: 8px; list-style: none; }
 nav a, .broken { display: grid; padding: 8px; border-radius: 6px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.place, h1 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 nav a:hover { background: var(--well); }
 nav a[aria-current] { background: var(--well); box-shadow: inset 3px 0 0 var(--accent); }
 .sub, .broken span { color: var(--muted); font-size: 12px; }
@@ -2985,16 +3010,20 @@ main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
 header div { display: flex; flex-wrap: wrap; gap: 0 20px; align-items: baseline; min-width: 0; }
 h1 { font-size: 15px; overflow-wrap: anywhere; }
-.links { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 13px; }
-button { flex: none; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+.links { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 14px; }
+button { flex: none; padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
 #status { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 0 16px; background: var(--well); overflow-wrap: anywhere; }
-#status:not(:empty) { padding-block: 6px; }
+#status:not(:empty) { padding-block: 8px; }
 iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
-.notice { padding: 32px 16px; color: var(--muted); }
+.notice { padding: 16px 16px 0; }
+p.notice { color: var(--muted); }
 body.nav-closed nav { display: none; }
+.backdrop { display: none; }
 @media (max-width: 799.98px) {
   nav { position: fixed; z-index: 1; top: var(--top, 56px); bottom: 0; left: 0; display: none; width: min(300px, 85vw); box-shadow: 0 12px 32px rgb(0 0 0 / 0.24); }
   body.nav-open nav { display: block; }
+  body.nav-open .backdrop { position: fixed; top: var(--top, 56px); right: 0; bottom: 0; left: 0; display: block; }
+  .links a, #status a { padding-block: 8px; }
 }
 `;
 
@@ -3590,8 +3619,8 @@ var USAGE = `\u4F7F\u3044\u65B9:
   --base-sha\u30FB--head-sha: \u6BD4\u3079\u305F\u30B3\u30DF\u30C3\u30C8\uFF087\u301C40 \u6841\u306E 16 \u9032\uFF09\u3002--save \u3067\u306F\u5FC5\u9808
   --pr: PR \u756A\u53F7\u3002--repo-dir: \u5BFE\u8C61\u306E\u30EA\u30DD\u30B8\u30C8\u30EA\uFF08\u65E2\u5B9A\u306F\u30AB\u30EC\u30F3\u30C8\uFF09
   --open: \u4FDD\u5B58\u3057\u305F\u6BD4\u8F03\u3092\u30D6\u30E9\u30A6\u30B6\u306E\u4E00\u89A7\u753B\u9762\u306B\u51FA\u3059\u3002--save \u304C\u5FC5\u9808\u3002\u753B\u9762\u3092\u958B\u3044\u3066\u3044\u308C\u3070\u65B0\u7740\u304C\u51FA\u3066\u3001
-    \u7121\u3051\u308C\u3070\u65E2\u5B9A\u306E\u30D6\u30E9\u30A6\u30B6\u3067\u958B\u304F\uFF08GITHUB_VRT_BROWSER \u3067\u958B\u304F\u30B3\u30DE\u30F3\u30C9\u3092\u5909\u3048\u3089\u308C\u308B\uFF09\u3002
-    CI \u3068 SSH \u306E\u63A5\u7D9A\u5148\u3067\u306F\u958B\u304B\u306A\u3044\u3002\u8868\u793A\u306B\u5931\u6557\u3057\u3066\u3082\u7D42\u4E86\u30B3\u30FC\u30C9\u306F\u5909\u3048\u306A\u3044
+    \u7121\u3051\u308C\u3070\u65E2\u5B9A\u306E\u30D6\u30E9\u30A6\u30B6\u3067\u958B\u304F\uFF08GITHUB_VRT_BROWSER \u3067\u3001\u958B\u304F\u306E\u306B\u4F7F\u3046\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u3092\u6307\u5B9A\u3067\u304D\u308B\uFF09\u3002
+    CI \u3068 SSH \u306E\u63A5\u7D9A\u5148\u3067\u306F\u3001GITHUB_VRT_BROWSER \u304C\u7121\u3051\u308C\u3070\u4F55\u3082\u8868\u793A\u3057\u306A\u3044\u3002\u8868\u793A\u306B\u5931\u6557\u3057\u3066\u3082\u7D42\u4E86\u30B3\u30FC\u30C9\u306F\u5909\u3048\u306A\u3044
   PR \u3078\u8F09\u305B\u308B: gh pr-artifact publish <PR> '\u30D5\u30A1\u30A4\u30EB.html#VRT'`;
 var STATUS_LABELS = { changed: "\u5909\u66F4", added: "\u8FFD\u52A0", removed: "\u524A\u9664", unchanged: "\u4E00\u81F4" };
 var fail = (message) => {

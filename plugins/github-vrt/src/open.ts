@@ -54,7 +54,7 @@ const waitUntil = async (isDone: () => Promise<boolean>, deadline = Date.now() +
 
 const SERVER_ENV = ['PATH', 'HOME', 'TZ', 'LANG', 'GITHUB_VRT_IDLE_MS']
 
-/** サーバーは比較の後も残るので、起動した側の認証情報などを引き継がせない。 */
+/** サーバーに渡す環境変数。 */
 const serverEnv = () => Object.fromEntries(SERVER_ENV.map((name) => [name, process.env[name]]))
 
 const startServer = () => {
@@ -78,47 +78,74 @@ const ensureServer = async () => {
   if (running && !isOlder(running.version, VERSION)) return
   if (running) {
     await requestControl('POST', '/shutdown')
-    if (!(await waitUntil(async () => !(await serverStatus())))) throw new Error('古いサーバーが終了しません')
+    const isReplaced = async () => {
+      const status = await serverStatus()
+      return !status || !isOlder(status.version, VERSION)
+    }
+    if (!(await waitUntil(isReplaced))) {
+      throw new Error('一覧画面の古いサーバーが終了しません。少し待って、もう一度実行してください')
+    }
   }
   startServer()
-  if (!(await waitUntil(async () => Boolean(await serverStatus())))) throw new Error('サーバーを起動できません')
+  if (!(await waitUntil(async () => Boolean(await serverStatus())))) {
+    throw new Error('一覧画面のサーバーを起動できません。ポート 47831〜47835 が空いているか確かめてください')
+  }
 }
 
-/** 開くコマンドがブラウザの終了まで戻らない環境があるので、一定時間で成功とみなす。 */
-const launchBrowser = (url: string) =>
+type Destination = { url: string; page: string }
+
+/** 開くコマンド。url は引数に含めない。 */
+const launcherOf = ({ url, page }: Destination) => {
+  const custom = process.env.GITHUB_VRT_BROWSER
+  if (custom) return { command: custom, args: [page], input: '' }
+  if (process.platform !== 'darwin') return { command: 'xdg-open', args: [page], input: '' }
+  return { command: 'osascript', args: ['-'], input: `open location "${url}"\n` }
+}
+
+/** 既定のブラウザで開く。一定時間内に失敗しなければ成功とみなす。 */
+const launchBrowser = (destination: Destination) =>
   new Promise<void>((done, reject) => {
-    const command = process.env.GITHUB_VRT_BROWSER || (process.platform === 'darwin' ? 'open' : 'xdg-open')
-    const child = spawn(command, [url], { detached: true, stdio: 'ignore' })
+    const { command, args, input } = launcherOf(destination)
+    const child = spawn(command, args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'] })
     const timer = setTimeout(() => {
       child.unref()
       done()
     }, WAIT_MS)
-    child.on('error', (error) => {
+    child.stdin.on('error', () => {})
+    child.stdin.end(input)
+    child.on('error', (cause) => {
       clearTimeout(timer)
-      reject(error)
+      const message = `ブラウザを開くコマンド（${command}）を実行できません。GITHUB_VRT_BROWSER に実行ファイルを指定してください`
+      reject(new Error(message, { cause }))
     })
     child.on('exit', (code) => {
       clearTimeout(timer)
       if (code === 0) return done()
-      reject(new Error(`ブラウザを開くコマンドが失敗しました（終了コード ${code}）`))
+      reject(new Error(`ブラウザを開くコマンド（${command}）が失敗しました（終了コード ${code}）`))
     })
   })
+
+const announce = async (id: string, retries = 2): Promise<Reply> => {
+  await ensureServer()
+  const reply = await requestControl('POST', '/announce', { id })
+  if (reply?.status === 200) return reply
+  if (reply || retries === 0) throw new Error('一覧画面のサーバーが応答しません。もう一度実行してください')
+  return announce(id, retries - 1)
+}
 
 /** 保存した比較を一覧画面に出す。必要ならサーバーを起動し、画面が無ければブラウザで開く。 */
 export async function openRun(id: string) {
   const { CI, SSH_CONNECTION, GITHUB_VRT_BROWSER } = process.env
   if (!GITHUB_VRT_BROWSER && (CI || SSH_CONNECTION)) {
-    console.log('表示: この環境ではブラウザを開きません')
+    console.log('表示: 省略しました（環境変数 CI か SSH_CONNECTION があるため）')
     return
   }
-  await ensureServer()
-  const reply = await requestControl('POST', '/announce', { id })
-  if (reply?.status !== 200) throw new Error('サーバーに比較を知らせられません')
-  const result = JSON.parse(reply.body) as { delivered: true } | { delivered: false; url: string }
+  const reply = await announce(id)
+  const result = JSON.parse(reply.body) as { delivered: true } | ({ delivered: false } & Destination)
   if (result.delivered) {
-    console.log('表示: 開いている画面に新着を出しました')
+    console.log('表示: 開いている一覧画面に新着を出しました')
     return
   }
-  await launchBrowser(result.url)
+  await launchBrowser(result)
   console.log('表示: ブラウザで開きました')
 }

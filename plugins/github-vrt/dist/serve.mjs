@@ -1,8 +1,8 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 
 // src/serve.ts
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync as readFileSync2, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { chmodSync, mkdirSync, readdirSync as readdirSync2, readFileSync as readFileSync2, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename as basename2, join as join4, resolve as resolve2 } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -383,8 +383,8 @@ var githubLinks = ({ identity, pullRequest, baseSha, headSha }) => {
   const repository = `https://${identity}`;
   const changes = pullRequest !== void 0 && Number.isInteger(pullRequest) && pullRequest > 0 ? [
     { label: `PR #${pullRequest}`, href: `${repository}/pull/${pullRequest}` },
-    { label: "\u5DEE\u5206", href: `${repository}/pull/${pullRequest}/files` }
-  ] : [{ label: "\u5DEE\u5206", href: `${repository}/compare/${baseSha}...${headSha}` }];
+    { label: "\u30B3\u30FC\u30C9\u306E\u5DEE\u5206", href: `${repository}/pull/${pullRequest}/files` }
+  ] : [{ label: "\u30B3\u30FC\u30C9\u306E\u5DEE\u5206", href: `${repository}/compare/${baseSha}...${headSha}` }];
   return [...changes, { label: `\u30B3\u30DF\u30C3\u30C8 ${headSha.slice(0, 7)}`, href: `${repository}/commit/${headSha}` }];
 };
 var countsOf = ({ screens }) => [
@@ -400,7 +400,7 @@ var listItem = (entry, selected) => {
   }
   const { run } = entry;
   return `<li><a href="/runs/${encodeURIComponent(id)}" data-id="${escapeHtml(id)}"${id === selected ? ' aria-current="page"' : ""}>
-<span class="sub">${escapeHtml(placeOf(run))}</span>
+<span class="sub place" title="${escapeHtml(placeOf(run))}">${escapeHtml(placeOf(run))}</span>
 <b>${escapeHtml(run.title)}</b>
 <span class="sub">${countsOf(run)}</span>
 <time class="sub" datetime="${escapeHtml(run.savedAt)}">${escapeHtml(new Date(run.savedAt).toLocaleString("ja-JP"))}</time>
@@ -425,6 +425,7 @@ a { color: var(--accent); }
 nav { flex: none; width: 260px; overflow: auto; border-right: 1px solid var(--line); background: var(--bg); }
 nav ul { margin: 0; padding: 8px; list-style: none; }
 nav a, .broken { display: grid; padding: 8px; border-radius: 6px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.place, h1 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 nav a:hover { background: var(--well); }
 nav a[aria-current] { background: var(--well); box-shadow: inset 3px 0 0 var(--accent); }
 .sub, .broken span { color: var(--muted); font-size: 12px; }
@@ -433,16 +434,20 @@ main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
 header div { display: flex; flex-wrap: wrap; gap: 0 20px; align-items: baseline; min-width: 0; }
 h1 { font-size: 15px; overflow-wrap: anywhere; }
-.links { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 13px; }
-button { flex: none; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+.links { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 14px; }
+button { flex: none; padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
 #status { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 0 16px; background: var(--well); overflow-wrap: anywhere; }
-#status:not(:empty) { padding-block: 6px; }
+#status:not(:empty) { padding-block: 8px; }
 iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
-.notice { padding: 32px 16px; color: var(--muted); }
+.notice { padding: 16px 16px 0; }
+p.notice { color: var(--muted); }
 body.nav-closed nav { display: none; }
+.backdrop { display: none; }
 @media (max-width: 799.98px) {
   nav { position: fixed; z-index: 1; top: var(--top, 56px); bottom: 0; left: 0; display: none; width: min(300px, 85vw); box-shadow: 0 12px 32px rgb(0 0 0 / 0.24); }
   body.nav-open nav { display: block; }
+  body.nav-open .backdrop { position: fixed; top: var(--top, 56px); right: 0; bottom: 0; left: 0; display: block; }
+  .links a, #status a { padding-block: 8px; }
 }
 `;
 var SCRIPT = `
@@ -456,18 +461,26 @@ const NEW_KEY = 'github-vrt:new'
 const baseTitle = document.title
 const current = document.querySelector('iframe') ? location.pathname.split('/')[2] : undefined
 
+const revealCurrent = () => list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
 const syncNav = () => toggle.setAttribute('aria-expanded', String(getComputedStyle(nav).display !== 'none'))
 const setNav = (open) => {
   document.body.classList.toggle('nav-open', open && narrow.matches)
   document.body.classList.toggle('nav-closed', !open && !narrow.matches)
   syncNav()
+  if (open) revealCurrent()
 }
 const restoreNav = () => {
-  document.documentElement.style.setProperty('--top', document.querySelector('header').offsetHeight + 'px')
   setNav(!narrow.matches && localStorage.getItem(NAV_KEY) !== 'closed')
 }
 restoreNav()
 narrow.addEventListener('change', restoreNav)
+const header = document.querySelector('header')
+const measure = new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--top', header.offsetHeight + status.offsetHeight + 'px')
+})
+measure.observe(header)
+measure.observe(status)
+document.querySelector('.backdrop').addEventListener('click', () => setNav(false))
 toggle.addEventListener('click', () => {
   const open = toggle.getAttribute('aria-expanded') !== 'true'
   if (!narrow.matches) localStorage.setItem(NAV_KEY, open ? 'open' : 'closed')
@@ -515,7 +528,9 @@ const refresh = async () => {
   if (!next) return
   const known = new Set(idsIn(list))
   const added = idsIn(next).filter((id) => !known.has(id))
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : undefined
   list.replaceChildren(...next.children)
+  if (focused) linkOf(focused)?.focus({ preventScroll: true })
   added.forEach((id) => fresh.add(id))
   remember()
   decorate()
@@ -526,7 +541,7 @@ const refresh = async () => {
     link.href = newest.getAttribute('href')
     messages.push(textElement('span', '\u65B0\u3057\u3044\u6BD4\u8F03: ' + newest.querySelector('b').textContent), link)
   }
-  if (current && !linkOf(current)) messages.push(textElement('span', '\u3053\u306E\u6BD4\u8F03\u306F\u65B0\u3057\u3044\u7D50\u679C\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3057\u305F'))
+  if (current && !linkOf(current)) messages.push(textElement('span', '\u3053\u306E\u6BD4\u8F03\u306F\u4E00\u89A7\u304B\u3089\u6D88\u3048\u307E\u3057\u305F\u3002\u65B0\u3057\u3044\u7D50\u679C\u306B\u7F6E\u304D\u63DB\u308F\u3063\u305F\u304B\u3001\u4FDD\u5B58\u306E\u4E0A\u9650\u3092\u8D85\u3048\u307E\u3057\u305F'))
   if (messages.length > 0) status.replaceChildren(...messages)
 }
 
@@ -539,8 +554,25 @@ source.addEventListener('open', enqueueRefresh)
 source.addEventListener('run', enqueueRefresh)
 source.addEventListener('retire', () => {
   source.close()
-  status.replaceChildren(textElement('span', '\u958B\u3044\u3066\u3044\u308B\u753B\u9762\u304C\u591A\u3044\u305F\u3081\u3001\u3053\u306E\u753B\u9762\u306E\u81EA\u52D5\u66F4\u65B0\u3092\u6B62\u3081\u307E\u3057\u305F\u3002\u518D\u8AAD\u307F\u8FBC\u307F\u3059\u308B\u3068\u518D\u958B\u3057\u307E\u3059'))
+  status.append(textElement('span', '\u958B\u3044\u3066\u3044\u308B\u753B\u9762\u304C\u591A\u3044\u305F\u3081\u3001\u3053\u306E\u753B\u9762\u306E\u81EA\u52D5\u66F4\u65B0\u3092\u6B62\u3081\u307E\u3057\u305F\u3002\u518D\u8AAD\u307F\u8FBC\u307F\u3059\u308B\u3068\u518D\u958B\u3057\u307E\u3059'))
 })
+source.addEventListener('error', () => {
+  if (source.readyState !== EventSource.CLOSED) return
+  status.append(textElement('span', '\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u304C\u5165\u308C\u66FF\u308F\u3063\u305F\u305F\u3081\u3001\u3053\u306E\u753B\u9762\u306F\u66F4\u65B0\u3055\u308C\u307E\u305B\u3093\u3002\u6B21\u306E\u6BD4\u8F03\u3067\u65B0\u3057\u3044\u30BF\u30D6\u304C\u958B\u304D\u307E\u3059'))
+})
+`;
+var EMPTY_SCRIPT = `
+new EventSource('/events').addEventListener('run', () => location.replace('/'))
+`;
+var renderRedirect = (url) => `<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="refresh" content="0;url=${escapeHtml(url)}" />
+<title>VRT</title>
+</head>
+<body></body>
+</html>
 `;
 var shell = (nonce, title, body) => `<!doctype html>
 <html lang="ja">
@@ -556,12 +588,27 @@ ${body}
 </body>
 </html>
 `;
-var renderDenied = (nonce) => shell(nonce, "VRT", '<p class="notice">\u6BD4\u8F03\u3092\u5B9F\u884C\u3059\u308B\u3068\u3001\u3053\u306E\u753B\u9762\u304C\u81EA\u52D5\u3067\u958B\u304D\u307E\u3059</p>');
+var renderDenied = (nonce) => shell(nonce, "VRT", `<main>
+<h1 class="notice">\u3053\u306E\u753B\u9762\u306F\u8868\u793A\u3067\u304D\u307E\u305B\u3093</h1>
+<p class="notice">\u6BD4\u8F03\u306E\u753B\u9762\u306F\u3001\u6BD4\u8F03\u3092\u5B9F\u884C\u3057\u305F\u3068\u304D\u306B\u81EA\u52D5\u3067\u958B\u3044\u305F\u30D6\u30E9\u30A6\u30B6\u3067\u3060\u3051\u898B\u3089\u308C\u307E\u3059\u3002\u958B\u3044\u3066\u3044\u308B\u6BD4\u8F03\u306E\u753B\u9762\u3092\u3059\u3079\u3066\u9589\u3058\u3066\u304B\u3089\u3001\u3082\u3046\u4E00\u5EA6\u6BD4\u8F03\u3092\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044</p>
+</main>`);
 var renderPage = ({ entries, nonce, selected, notice }) => {
   const id = selected && basename(selected.dir);
   const title = selected?.run.title ?? "VRT";
   const links = selected ? githubLinks(selected.run).map(({ label, href }) => `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>`).join("") : "";
   const content = id ? `<iframe src="/runs/${id}/report" sandbox="allow-scripts" title="${escapeHtml(`${title} \u306E\u6BD4\u8F03\u30EC\u30DD\u30FC\u30C8`)}"></iframe>` : `<p class="notice">${escapeHtml(notice ?? "")}</p>`;
+  if (entries.length === 0) {
+    return shell(
+      nonce,
+      title,
+      `<main>
+<h1 class="notice">\u6BD4\u8F03\u306E\u4E00\u89A7</h1>
+${content}
+</main>
+<script nonce="${nonce}">${EMPTY_SCRIPT}</script>`
+    );
+  }
+  const heading = selected ? placeOf(selected.run) : title;
   return shell(
     nonce,
     title,
@@ -569,11 +616,12 @@ var renderPage = ({ entries, nonce, selected, notice }) => {
 <main>
 <header>
 <button type="button" aria-controls="runs" aria-expanded="true">\u4E00\u89A7</button>
-<div><h1>${escapeHtml(selected ? placeOf(selected.run) : title)}</h1><p class="links">${links}</p></div>
+<div><h1 title="${escapeHtml(heading)}">${escapeHtml(heading)}</h1><p class="links">${links}</p></div>
 </header>
 <p id="status" role="status"></p>
 ${content}
 </main>
+<div class="backdrop"></div>
 <script nonce="${nonce}">${SCRIPT}</script>`
   );
 };
@@ -586,7 +634,7 @@ var HEARTBEAT_MS = 25 * 1e3;
 var MAX_STREAMS = 4;
 var IDLE_MS = Number(process.env.GITHUB_VRT_IDLE_MS) || 30 * 60 * 1e3;
 var COOKIE = "github_vrt";
-var SECRET = /^[0-9a-f]{64}$/;
+var TICKET_PAGE = /^open-[0-9a-f]{16}\.html$/;
 var COMMON_HEADERS = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
@@ -620,12 +668,15 @@ var readBody = async (request2) => {
 var Viewer = class {
   tickets = /* @__PURE__ */ new Map();
   streams = /* @__PURE__ */ new Set();
-  session;
+  session = randomBytes(32).toString("hex");
+  host;
   port;
+  root;
   stop;
   idle;
-  constructor(secret, port, stop) {
-    this.session = createHmac("sha256", secret).update("browser-session").digest("hex");
+  constructor(root, port, stop) {
+    this.root = root;
+    this.host = `github-vrt-${randomBytes(16).toString("hex")}.localhost:${port}`;
     this.port = port;
     this.stop = stop;
     this.touch();
@@ -633,7 +684,7 @@ var Viewer = class {
   }
   handlePublic(request2, response) {
     this.touch();
-    if (request2.headers.host !== `github-vrt.localhost:${this.port}`) return send(response, 403);
+    if (request2.headers.host !== this.host) return sendHtml(response, 403, renderDenied);
     if (request2.method !== "GET") return send(response, 405, { Allow: "GET" });
     if (!request2.url?.startsWith("/")) return send(response, 404);
     const url = new URL(`http://localhost${request2.url}`);
@@ -667,19 +718,27 @@ data: ${id}
       return { delivered: true };
     }
     const ticket = randomBytes(32).toString("hex");
-    this.tickets.set(ticket, Date.now() + TICKET_MS);
-    return { delivered: false, url: `http://github-vrt.localhost:${this.port}/open?ticket=${ticket}&run=${id}` };
+    const url = `http://${this.host}/open?ticket=${ticket}&run=${id}`;
+    const page = join4(this.root, `open-${randomBytes(8).toString("hex")}.html`);
+    writeFileSync(page, renderRedirect(url), { flag: "wx", mode: 384 });
+    this.tickets.set(ticket, { expires: Date.now() + TICKET_MS, page });
+    setTimeout(() => this.discard(ticket), TICKET_MS);
+    return { delivered: false, url, page };
+  }
+  discard(ticket) {
+    const issued = this.tickets.get(ticket);
+    if (!issued) return;
+    this.tickets.delete(ticket);
+    rmSync(issued.page, { force: true });
   }
   open(query, response) {
     const ticket = query.get("ticket") ?? "";
     const run = query.get("run") ?? "";
-    const expires = this.tickets.get(ticket);
-    if (expires === void 0 || expires < Date.now() || !RUN_ID.test(run)) return sendHtml(response, 403, renderDenied);
-    this.tickets.delete(ticket);
-    send(response, 303, {
-      Location: `/runs/${run}`,
-      "Set-Cookie": `${COOKIE}=${this.session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`
-    });
+    const issued = this.tickets.get(ticket);
+    if (!issued || issued.expires < Date.now() || !RUN_ID.test(run)) return sendHtml(response, 403, renderDenied);
+    this.discard(ticket);
+    response.setHeader("Set-Cookie", `${COOKIE}=${this.session}; HttpOnly; SameSite=Strict; Path=/`);
+    sendHtml(response, 200, () => renderRedirect(`/runs/${run}`));
   }
   hasSession(request2) {
     const expected = Buffer.from(`${COOKIE}=${this.session}`);
@@ -706,16 +765,16 @@ data: ${id}
     const entries = listRuns();
     const latest = entries.find((entry) => "run" in entry && RUN_ID.test(basename2(entry.dir)));
     if (latest) return send(response, 303, { Location: `/runs/${basename2(latest.dir)}` });
-    sendHtml(response, 200, (nonce) => renderPage({ entries, nonce, notice: "\u307E\u3060\u6BD4\u8F03\u304C\u3042\u308A\u307E\u305B\u3093" }));
+    sendHtml(response, 200, (nonce) => renderPage({ entries, nonce, notice: "\u8868\u793A\u3067\u304D\u308B\u6BD4\u8F03\u304C\u3042\u308A\u307E\u305B\u3093\u3002/github-vrt:compare \u3092\u5B9F\u884C\u3059\u308B\u3068\u3001\u3053\u3053\u306B\u51FA\u307E\u3059" }));
   }
   find(id) {
     const entries = listRuns();
     const found = RUN_ID.test(id) ? entries.find((entry) => basename2(entry.dir) === id) : void 0;
-    return { entries, selected: found && "run" in found ? found : void 0 };
+    return found && "run" in found ? { entries, selected: found } : { entries, error: found?.error };
   }
   showRun(id, response) {
-    const { entries, selected } = this.find(id);
-    const notice = "\u3053\u306E\u6BD4\u8F03\u306F\u6B8B\u3063\u3066\u3044\u307E\u305B\u3093\u3002\u65B0\u3057\u3044\u7D50\u679C\u306B\u7F6E\u304D\u63DB\u308F\u3063\u305F\u304B\u3001\u4FDD\u5B58\u306E\u4E0A\u9650\u3092\u8D85\u3048\u307E\u3057\u305F";
+    const { entries, selected, error } = this.find(id);
+    const notice = error ? `\u3053\u306E\u6BD4\u8F03\u3092\u8AAD\u3081\u307E\u305B\u3093: ${error}` : "\u3053\u306E\u6BD4\u8F03\u306F\u6B8B\u3063\u3066\u3044\u307E\u305B\u3093\u3002\u65B0\u3057\u3044\u7D50\u679C\u306B\u7F6E\u304D\u63DB\u308F\u3063\u305F\u304B\u3001\u4FDD\u5B58\u306E\u4E0A\u9650\u3092\u8D85\u3048\u307E\u3057\u305F";
     sendHtml(
       response,
       selected ? 200 : 404,
@@ -758,23 +817,11 @@ var listenOnLoopback = async (servers, port) => {
   await close(servers.ipv4);
   return false;
 };
-var claimPort = async (servers, [port, ...rest]) => {
+var claimPort = async (servers, [port, ...rest], deadline = Date.now() + PROBE_MS) => {
   if (port === void 0) throw new Error("\u7A7A\u3044\u3066\u3044\u308B\u30DD\u30FC\u30C8\u304C\u3042\u308A\u307E\u305B\u3093");
   if (await listenOnLoopback(servers, port)) return port;
-  if (await answersWithin(Date.now() + PROBE_MS)) return "running";
-  return claimPort(servers, rest);
-};
-var loadSecret = (file) => {
-  try {
-    writeFileSync(file, randomBytes(32).toString("hex"), { flag: "wx", mode: 384 });
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-  }
-  chmodSync(file, 384);
-  const secret = readFileSync2(file, "utf8");
-  if (SECRET.test(secret)) return secret;
-  rmSync(file);
-  return loadSecret(file);
+  if (await answersWithin(deadline)) return "running";
+  return claimPort(servers, rest, deadline);
 };
 var inodeOf = (file) => statSync(file, { throwIfNoEntry: false })?.ino;
 async function main() {
@@ -790,13 +837,18 @@ async function main() {
   const control = createServer();
   if (!await listen(control, { path: socket })) process.exit(0);
   chmodSync(socket, 384);
+  const removeTicketPages = () => readdirSync2(root).filter((name) => TICKET_PAGE.test(name)).forEach((name) => rmSync(join4(root, name), { force: true }));
+  removeTicketPages();
   const inode = inodeOf(socket);
   const stop = () => {
-    if (inodeOf(socket) === inode) rmSync(socket, { force: true });
+    if (inodeOf(socket) === inode) {
+      removeTicketPages();
+      rmSync(socket, { force: true });
+    }
     process.exit(0);
   };
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stop);
-  const viewer = new Viewer(loadSecret(join4(root, "session-secret")), port, stop);
+  const viewer = new Viewer(root, port, stop);
   const fail = (response) => response.headersSent ? response.end() : send(response, 500);
   for (const server of Object.values(servers)) {
     server.on("request", (request2, response) => {

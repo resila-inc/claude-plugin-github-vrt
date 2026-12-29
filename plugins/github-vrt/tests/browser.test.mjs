@@ -497,15 +497,17 @@ describe('ローカルの一覧画面', () => {
       writeFileSync(join(root, side, 'home.png'), PNG.sync.write(png))
     }
     writeFileSync(browserCommand, `#!/bin/sh\necho "$1" >> '${log}'\n`)
+    const openedPage = () => readFileSync(log, 'utf8').trim().split('\n').at(-1)
     chmodSync(browserCommand, 0o755)
     shared.first = repository('first')
     shared.second = repository('second')
     shared.id = publish(shared.first, '最初の比較')
-    shared.url = readFileSync(log, 'utf8').trim()
     shared.browser = await chromium.launch()
     const context = await shared.browser.newContext()
     const page = await context.newPage()
-    await page.goto(shared.url)
+    await page.goto(`file://${openedPage()}`)
+    await page.waitForURL(`**/runs/${shared.id}`)
+    await page.locator('iframe').waitFor()
     shared.cookies = await context.cookies()
     shared.base = new URL(page.url()).origin
     await context.close()
@@ -559,27 +561,58 @@ describe('ローカルの一覧画面', () => {
     await page.waitForLoadState('load')
     await page.waitForTimeout(500)
     publish(shared.second, '撮り直し')
-    await status.getByText('この比較は新しい結果に置き換わりました').waitFor()
+    await status.getByText('この比較は一覧から消えました').waitFor()
     assert.equal(await page.locator('iframe').getAttribute('src'), `/runs/${id}/report`)
     assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 1)
     assert.deepEqual(problems, [])
     await context.close()
   })
 
-  it('サーバーが入れ替わる間に保存された比較も、つなぎ直した画面に新着として出す', async () => {
-    const { context, page } = await openViewer(1440)
-    await control('POST', '/shutdown')
-    publish(shared.second, '切れている間の比較')
-    await page.getByRole('status').getByText('新しい比較: 切れている間の比較').waitFor({ timeout: 10000 })
+  it('通知の接続ができる前に保存された比較も、新着として出す', async () => {
+    const context = await shared.browser.newContext({ viewport: { width: 1440, height: 900 } })
+    await context.addCookies(shared.cookies)
+    const page = await context.newPage()
+    await page.route('**/events', async (route) => {
+      publish(shared.second, '接続前の比較')
+      await route.continue()
+    })
+    await page.goto(shared.url)
+    await page.getByRole('status').getByText('新しい比較: 接続前の比較').waitFor({ timeout: 5000 })
     assert.equal(await page.locator('.badge:visible').count(), 1)
     await context.close()
+  })
+
+  it('新着で一覧が入れ替わっても、選んでいるリンクのフォーカスを保つ', async () => {
+    const { context, page } = await openViewer(1440)
+    await page.locator(`#run-list a[data-id="${shared.id}"]`).focus()
+    publish(shared.second, 'フォーカス中の比較')
+    await page.getByRole('status').getByText('新しい比較: フォーカス中の比較').waitFor()
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.id), shared.id)
+    await context.close()
+  })
+
+  it('比較が多くても、選んでいる比較を一覧の見える範囲に出す', async () => {
+    for (const number of Array(15).keys()) publish(repository(`many-${number}`), `比較 ${number}`)
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      const { context, page } = await openViewer(width, height)
+      if (width === 390) await page.getByRole('button', { name: '一覧' }).click()
+      const isInside = await page.evaluate(() => {
+        const [nav, link] = ['nav', '#run-list [aria-current]'].map((name) => document.querySelector(name).getBoundingClientRect())
+        return link.top >= nav.top && link.bottom <= nav.bottom + 1
+      })
+      assert.equal(isInside, true, String(width))
+      await context.close()
+    }
   })
 
   it('画面を開きすぎて更新が止まったら、その旨を出す', async () => {
     const { context, page } = await openViewer(1440)
     const others = []
+    publish(shared.second, '止まる前の比較')
+    await page.getByRole('status').getByText('新しい比較: 止まる前の比較').waitFor()
     for (const _ of Array(4).keys()) others.push(await openViewer(1440))
     await page.getByRole('status').getByText('この画面の自動更新を止めました').waitFor()
+    assert.match(await page.getByRole('status').textContent(), /新しい比較: 止まる前の比較/)
     for (const opened of [{ context }, ...others]) await opened.context.close()
   })
 
@@ -608,6 +641,17 @@ describe('ローカルの一覧画面', () => {
     await page.keyboard.press('Escape')
     assert.equal(await nav.isVisible(), false)
     assert.equal(await toggle.evaluate((node) => node === document.activeElement), true)
+    await toggle.click()
+    await page.mouse.click(370, 600)
+    assert.equal(await nav.isVisible(), false)
+    await context.close()
+  })
+
+  it('サーバーが入れ替わったら、古い画面にその旨を出す', async () => {
+    const { context, page } = await openViewer(1440)
+    await control('POST', '/shutdown')
+    publish(shared.second, '入れ替え後の比較')
+    await page.getByRole('status').getByText('サーバーが入れ替わったため').waitFor({ timeout: 10000 })
     await context.close()
   })
 })

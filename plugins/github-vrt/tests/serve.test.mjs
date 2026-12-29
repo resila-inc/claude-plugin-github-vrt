@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { connect, createServer as createTcpServer } from 'node:net'
@@ -20,8 +20,11 @@ const root = mkdtempSync(path.join(tmpdir(), 'sv-'))
 
 const fakeBin = path.join(root, 'bin')
 mkdirSync(fakeBin)
-for (const name of ['browser', 'open', 'xdg-open']) {
-  writeFileSync(path.join(fakeBin, name), '#!/bin/sh\necho "$1" >> "$FAKE_LOG"\n')
+const FROM_PAGE = `sed -n 's/.*url=\\(http[^"]*\\)".*/\\1/p' "$1" | sed 's/&amp;/\\&/g' >> "$FAKE_LOG"`
+const FROM_STDIN = `sed -n 's/^open location "\\(.*\\)"$/\\1/p' >> "$FAKE_LOG"`
+const LAUNCHERS = { browser: FROM_PAGE, 'xdg-open': FROM_PAGE, osascript: FROM_STDIN }
+for (const [name, record] of Object.entries(LAUNCHERS)) {
+  writeFileSync(path.join(fakeBin, name), `#!/bin/sh\necho "$*" >> "$FAKE_LOG.args"\n${record}\n`)
   chmodSync(path.join(fakeBin, name), 0o755)
 }
 const clean = Object.fromEntries(
@@ -80,10 +83,10 @@ for (const [side, shade] of [['base', 255], ['head', 0]]) {
 
 // #region 実行
 
-function compare(state, { repo = first, title = 'VRT', args = ['--open'], save = true, env = {} } = {}) {
+function compare(state, { script = VRT, repo = first, title = 'VRT', args = ['--open'], save = true, env = {} } = {}) {
   const out = path.join(temp(), 'report.html')
   const saveArgs = save ? ['--save', '--base-sha', repo.baseSha, '--head-sha', repo.headSha, '--repo-dir', repo.dir] : []
-  const argv = [VRT, '--base', images.base, '--head', images.head, '--out', out, '--title', title, ...saveArgs, ...args]
+  const argv = [script, '--base', images.base, '--head', images.head, '--out', out, '--title', title, ...saveArgs, ...args]
   return new Promise((resolve) =>
     execFile(process.execPath, argv, { env: environment(state, env), timeout: 20000 }, (error, stdout, stderr) =>
       resolve({ status: error ? error.code : 0, stdout, stderr, out, id: stdout.match(/^保存: .*\/(.+)$/m)?.[1] }),
@@ -115,7 +118,8 @@ const statusOf = async (state) => {
   }
 }
 
-const hostOf = (port) => `github-vrt.localhost:${port}`
+const hosts = new Map()
+const hostOf = (port) => hosts.get(port) ?? `github-vrt.localhost:${port}`
 const get = (port, url, { cookie, host = hostOf(port), method = 'GET' } = {}) =>
   http({ host: '127.0.0.1', port, path: url, method, headers: { Host: host, ...(cookie && { Cookie: cookie }) } })
 
@@ -129,14 +133,17 @@ async function until(check, limit = 8000) {
 
 /** 偽ブラウザに渡った URL を開き、cookie を受け取る。 */
 async function signIn(url) {
-  const { port, pathname, search } = new URL(url)
+  const { port, host, pathname, search } = new URL(url)
+  hosts.set(Number(port), host)
   const response = await get(Number(port), pathname + search)
-  assert.equal(response.status, 303)
+  assert.equal(response.status, 200)
   return { port: Number(port), cookie: response.headers['set-cookie'][0].split(';')[0], response, url }
 }
 
 async function ticketFor(state, id) {
-  return JSON.parse((await control(state, 'POST', '/announce', JSON.stringify({ id }))).body).url
+  const { url } = JSON.parse((await control(state, 'POST', '/announce', JSON.stringify({ id }))).body)
+  hosts.set(Number(new URL(url).port), new URL(url).host)
+  return url
 }
 
 function serve(state, { env = {}, nodeArgs = [] } = {}) {
@@ -197,11 +204,11 @@ describe('--save --open', () => {
     assert.match(result.stdout, /^表示: ブラウザで開きました$/m)
     assert.doesNotMatch(result.stdout + result.stderr, /ticket/)
     assert.equal(opened(state).length, 1)
-    assert.match(opened(state)[0], /^http:\/\/github-vrt\.localhost:\d+\/open\?ticket=[0-9a-f]{64}&run=/)
+    assert.match(opened(state)[0], /^http:\/\/github-vrt-[0-9a-f]{32}\.localhost:\d+\/open\?ticket=[0-9a-f]{64}&run=/)
 
     const { port, cookie, response } = await signIn(opened(state)[0])
-    assert.equal(response.headers.location, `/runs/${result.id}`)
-    assert.match(response.headers['set-cookie'][0], /^github_vrt=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=2592000$/)
+    assert.match(response.body, new RegExp(`content="0;url=/runs/${result.id}"`))
+    assert.match(response.headers['set-cookie'][0], /^github_vrt=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=\/$/)
 
     const page = await get(port, `/runs/${result.id}`, { cookie })
     assert.equal(page.status, 200)
@@ -229,7 +236,7 @@ describe('--save --open', () => {
     const stream = subscribe(session)
     await stream.ready
     const result = await compare(state, { repo: second })
-    assert.match(result.stdout, /^表示: 開いている画面に新着を出しました$/m)
+    assert.match(result.stdout, /^表示: 開いている一覧画面に新着を出しました$/m)
     assert.equal(opened(state).length, 1)
     await until(() => stream.text.includes(`event: run\ndata: ${result.id}\n\n`))
     const page = await get(session.port, `/runs/${before.id}`, { cookie: session.cookie })
@@ -273,7 +280,7 @@ describe('読み取りの保護', () => {
     for (const target of paths) {
       denied.push(await get(port, target))
       denied.push(await get(port, target, { cookie: `github_vrt=${'0'.repeat(64)}` }))
-      for (const host of [`127.0.0.1:${port}`, `evil.example:${port}`, 'evil.example', `localhost:${port}`]) {
+      for (const host of [`127.0.0.1:${port}`, `evil.example:${port}`, 'evil.example', `localhost:${port}`, `github-vrt.localhost:${port}`]) {
         denied.push(await get(port, target, { cookie, host }))
       }
     }
@@ -291,7 +298,7 @@ describe('読み取りの保護', () => {
     for (const target of ['/announce', '/shutdown']) {
       assert.equal((await get(port, target, { cookie, method: 'POST' })).status, 405)
     }
-    for (const target of ['/announce', '/shutdown', '/status', '/runs/..%2f..', '/runs/../../session-secret', '/runs/x', `/runs/${result.id}/run.json`]) {
+    for (const target of ['/announce', '/shutdown', '/status', '/runs/..%2f..', '/runs/../../server.sock', '/runs/x', `/runs/${result.id}/run.json`]) {
       const response = await get(port, target, { cookie })
       assert.equal(response.status, 404, target)
     }
@@ -338,12 +345,12 @@ describe('読み取りの保護', () => {
       })
       assert.equal(reached, false, host)
     }
+    const { page } = JSON.parse((await control(state, 'POST', '/announce', '{"id":"20260101T000000000Z-00000000"}')).body)
     const mode = (file) => statSync(file).mode & 0o777
     assert.deepEqual(
-      [mode(state), mode(socketOf(state)), mode(path.join(state, 'session-secret'))],
+      [mode(state), mode(socketOf(state)), mode(page)],
       [0o700, 0o600, 0o600],
     )
-    assert.match(readFileSync(path.join(state, 'session-secret'), 'utf8'), /^[0-9a-f]{64}$/)
   })
 })
 
@@ -375,21 +382,41 @@ describe('サーバーの起動と終了', () => {
     const state = stateOf()
     const calls = await fakeServer(state, '99.0.0')
     const result = await compare(state)
-    assert.match(result.stdout, /^表示: 開いている画面に新着を出しました$/m, result.stderr)
+    assert.match(result.stdout, /^表示: 開いている一覧画面に新着を出しました$/m, result.stderr)
     assert.deepEqual(calls, ['GET /status', 'POST /announce'])
     closers.splice(0).forEach((close) => close())
     rmSync(socketOf(state), { force: true })
   })
 
-  test('47831 を無関係のプログラムが使っていても、次のポートで動く', async () => {
-    const occupant = createTcpServer((socket) => socket.destroy())
-    await new Promise((resolve) => occupant.on('error', resolve).listen(47831, '127.0.0.1', resolve))
-    closers.push(() => occupant.close())
+  test('古い版と新しい版を同時に実行しても、どちらの比較も表示する', async () => {
+    const older = temp()
+    for (const name of ['vrt.mjs', 'serve.mjs']) {
+      const source = readFileSync(path.join(path.dirname(VRT), name), 'utf8')
+      const replaced = source.replace(`version: "${version}"`, 'version: "0.0.9"')
+      assert.notEqual(source, replaced)
+      writeFileSync(path.join(older, name), replaced)
+    }
+    const old = path.join(older, 'vrt.mjs')
+    for (const _ of Array(3).keys()) {
+      const state = stateOf()
+      await compare(state, { script: old })
+      const results = await Promise.all([VRT, old, VRT, old, VRT, VRT].map((script) => compare(state, { script })))
+      for (const result of results) assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
+      assert.equal((await statusOf(state)).version, version)
+    }
+  })
+
+  test('先頭の 3 ポートを無関係のプログラムが使っていても、初回から表示する', async () => {
+    for (const port of [47831, 47832, 47833]) {
+      const occupant = createTcpServer((socket) => socket.destroy())
+      await new Promise((resolve) => occupant.on('error', resolve).listen(port, '127.0.0.1', resolve))
+      closers.push(() => occupant.close())
+    }
     const state = stateOf()
     const result = await compare(state)
     assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
     const { port } = await statusOf(state)
-    assert.notEqual(port, 47831)
+    assert.ok(port > 47833)
     await signIn(opened(state)[0])
   })
 
@@ -421,18 +448,22 @@ describe('サーバーの起動と終了', () => {
     assert.doesNotMatch(server, /SAMPLE_CREDENTIAL/)
   })
 
-  test('強制終了で server.sock が残っていても起動でき、cookie は引き続き使える', async () => {
+  test('強制終了で server.sock が残っていても起動でき、前のアドレスと cookie は使えない', async () => {
     const state = stateOf()
     const child = await started(state)
     const id = '20260101T000000000Z-00000000'
-    const { cookie } = await signIn(await ticketFor(state, id))
+    const { cookie, port: before } = await signIn(await ticketFor(state, id))
+    const host = hostOf(before)
     child.kill('SIGKILL')
     await new Promise((resolve) => child.on('exit', resolve))
     assert.ok(existsSync(socketOf(state)))
     const result = await compare(state)
     assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
-    const { port } = await statusOf(state)
-    assert.equal((await get(port, `/runs/${result.id}`, { cookie })).status, 200)
+    const session = await signIn(opened(state)[0])
+    const target = `/runs/${result.id}`
+    assert.equal((await get(session.port, target, session)).status, 200)
+    assert.equal((await get(session.port, target, { cookie })).status, 403)
+    assert.equal((await get(session.port, target, { cookie: session.cookie, host })).status, 403)
   })
 
   test('画面も要求も無い状態が続くと終了し、画面があるうちは残る', async () => {
@@ -459,7 +490,7 @@ describe('サーバーの起動と終了', () => {
 })
 
 describe('画面の内容', () => {
-  test('GitHub のリポジトリにだけ、PR・差分・コミットへのリンクを出す', async () => {
+  test('GitHub のリポジトリにだけ、PR・コードの差分・コミットへのリンクを出す', async () => {
     const state = stateOf()
     const withPr = await compare(state, { args: ['--open', '--pr', '12'] })
     const withoutPr = await compare(state, { repo: second, args: [] })
@@ -470,11 +501,11 @@ describe('画面の内容', () => {
     const two = 'https://github.com/acme/second'
     assert.deepEqual(await linksOf(withPr), [
       ['PR #12', `${one}/pull/12`],
-      ['差分', `${one}/pull/12/files`],
+      ['コードの差分', `${one}/pull/12/files`],
       [`コミット ${first.headSha.slice(0, 7)}`, `${one}/commit/${first.headSha}`],
     ])
     assert.deepEqual(await linksOf(withoutPr), [
-      ['差分', `${two}/compare/${second.baseSha}...${second.headSha}`],
+      ['コードの差分', `${two}/compare/${second.baseSha}...${second.headSha}`],
       [`コミット ${second.headSha.slice(0, 7)}`, `${two}/commit/${second.headSha}`],
     ])
     assert.deepEqual(await linksOf(other), [])
@@ -492,10 +523,13 @@ describe('画面の内容', () => {
     assert.match(page.body, /<b>&lt;img src=x onerror=alert\(1\)&gt;&quot;<\/b>/)
     assert.match(page.body, /読めません: run\.json を読めません/)
     assert.deepEqual(linksIn(page.body), [result.id])
-    for (const id of ['20260101T000000000Z-11111111', '20260101T000000000Z-22222222']) {
+    for (const [id, notice] of [
+      ['20260101T000000000Z-11111111', 'この比較を読めません: run.json を読めません'],
+      ['20260101T000000000Z-22222222', 'この比較は残っていません。新しい結果に置き換わったか、保存の上限を超えました'],
+    ]) {
       const gone = await get(port, `/runs/${id}`, { cookie })
       assert.equal(gone.status, 404)
-      assert.match(gone.body, /この比較は残っていません。新しい結果に置き換わったか、保存の上限を超えました/)
+      assert.ok(gone.body.includes(notice), notice)
       assert.deepEqual(linksIn(gone.body), [result.id])
     }
   })
@@ -506,7 +540,7 @@ describe('画面の内容', () => {
     const { port, cookie } = await signIn(await ticketFor(state, '20260101T000000000Z-00000000'))
     const page = await get(port, '/', { cookie })
     assert.equal(page.status, 200)
-    assert.match(page.body, /まだ比較がありません/)
+    assert.match(page.body, /表示できる比較がありません/)
   })
 })
 
@@ -521,6 +555,17 @@ describe('--open を使えない場合', () => {
     })
   }
 
+  test('既定のコマンドで開くとき、URL を引数に載せず、受け渡しのファイルを残さない', async () => {
+    const state = stateOf()
+    const result = await compare(state, { env: { GITHUB_VRT_BROWSER: '' } })
+    assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
+    assert.doesNotMatch(readFileSync(`${state}.log.args`, 'utf8'), /ticket|localhost/)
+    const pages = () => readdirSync(state).filter((name) => name.endsWith('.html'))
+    assert.equal(pages().length, 1)
+    await signIn(opened(state)[0])
+    assert.deepEqual(pages(), [])
+  })
+
   test('--save が無ければ、比較の前に失敗する', async () => {
     const state = stateOf()
     const result = await compare(state, { save: false })
@@ -534,7 +579,7 @@ describe('--open を使えない場合', () => {
       const state = stateOf()
       const result = await compare(state, { env: { [name]: '1', GITHUB_VRT_BROWSER: '' } })
       assert.equal(result.status, 0)
-      assert.match(result.stdout, /^表示: この環境ではブラウザを開きません$/m)
+      assert.match(result.stdout, /^表示: 省略しました（環境変数 CI か SSH_CONNECTION があるため）$/m)
       assert.deepEqual([existsSync(socketOf(state)), opened(state)], [false, []])
     })
   }

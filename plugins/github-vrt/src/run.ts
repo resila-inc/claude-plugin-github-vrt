@@ -32,12 +32,14 @@ export type Run = {
   screens: SavedScreen[]
 }
 
+/** 保存した比較の id（ディレクトリ名）の形式。 */
+export const RUN_ID = /^\d{8}T\d{9}Z-[0-9a-f]{8}$/
 export const RUN_FILE = 'run.json'
 export const REPORT_FILE = 'report.html'
 
-/** 比較の保存先。環境変数 GITHUB_VRT_STATE_DIR、XDG_STATE_HOME、~/.local/state の順に決める。 */
-export const runsDir = (env: NodeJS.ProcessEnv = process.env) =>
-  join(
-    env.GITHUB_VRT_STATE_DIR || join(env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'github-vrt'),
-    'runs',
-  )
+/** 状態を置くディレクトリ。環境変数 GITHUB_VRT_STATE_DIR、XDG_STATE_HOME、~/.local/state の順に決める。 */
+export const stateDir = (env: NodeJS.ProcessEnv = process.env) =>
+  env.GITHUB_VRT_STATE_DIR || join(env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'github-vrt')
+
+/** 比較の保存先。 */
+export const runsDir = (env: NodeJS.ProcessEnv = process.env) => join(stateDir(env), 'runs')

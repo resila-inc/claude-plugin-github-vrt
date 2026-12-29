@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'n
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { type Comparison, type CompareReport, differencesOf } from './compare.ts'
-import { REPORT_FILE, type Run, RUN_FILE, runsDir, type SavedScreen } from './run.ts'
+import { REPORT_FILE, type Run, RUN_FILE, RUN_ID, runsDir, type SavedScreen } from './run.ts'
 
 export type SaveRunInput = {
   report: CompareReport
@@ -20,7 +20,6 @@ export type SaveRunInput = {
 
 const KEPT_RUNS = 20
 const STALE_AFTER_MS = 24 * 60 * 60 * 1000
-const RUN_ID = /^\d{8}T\d{9}Z-[0-9a-f]{8}$/
 const DIR_MODE = 0o700
 const FILE_MODE = 0o600
 

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { type Comparison, type CompareReport, type ComparisonStatus, differencesOf } from './compare.ts'
 import { config } from './config.ts'
 import { describeChange, groupByScreen, nameOf, percent, type Screen } from './describe.ts'
+import { escapeHtml } from './page.ts'
 import { clientScript, VIEWER } from './viewer.ts'
 import { STYLE } from './style.ts'
 import { createThumbnail, thumbnailWidth } from './thumbnail.ts'
@@ -15,9 +16,6 @@ export type ReportInput = {
 }
 
 type Images = Record<string, string>
-
-const escapeHtml = (value: string) =>
-  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 const LAYERS: readonly {
   name: string

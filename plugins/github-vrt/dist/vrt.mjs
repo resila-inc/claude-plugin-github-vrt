@@ -2126,7 +2126,7 @@ var require_png = __commonJS({
 // src/main.ts
 import { existsSync } from "node:fs";
 import { mkdir as mkdir3, readdir as readdir3, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
-import { dirname as dirname2, resolve as resolve2 } from "node:path";
+import { basename as basename2, dirname as dirname2, resolve as resolve3 } from "node:path";
 import { parseArgs } from "node:util";
 
 // src/comment.ts
@@ -2550,197 +2550,139 @@ async function writeComment(input) {
 `);
 }
 
+// src/open.ts
+import { spawn } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { request } from "node:http";
+import { join as join4, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+// .claude-plugin/plugin.json
+var plugin_default = {
+  name: "github-vrt",
+  description: "PR \u306E\u5909\u66F4\u524D\u5F8C\u306E\u753B\u9762\u3092\u6BD4\u3079\u3001\u5DEE\u5206\u306E\u3042\u308B\u753B\u9762\u3060\u3051\u3092 GitHub PR Artifacts \u3068 PR \u30B3\u30E1\u30F3\u30C8\u306B\u8F09\u305B\u308B\u3002Claude \u306F\u753B\u50CF\u3092\u958B\u304B\u305A\u3001\u8981\u7D04\u3060\u3051\u3092\u8AAD\u3080\u3002",
+  version: "0.3.0",
+  license: "MIT",
+  keywords: [
+    "vrt",
+    "visual-regression",
+    "screenshot",
+    "pull-request"
+  ]
+};
+
+// src/run.ts
+import { homedir } from "node:os";
+import { join as join3 } from "node:path";
+var RUN_ID = /^\d{8}T\d{9}Z-[0-9a-f]{8}$/;
+var RUN_FILE = "run.json";
+var REPORT_FILE = "report.html";
+var stateDir = (env = process.env) => env.GITHUB_VRT_STATE_DIR || join3(env.XDG_STATE_HOME || join3(homedir(), ".local", "state"), "github-vrt");
+var runsDir = (env = process.env) => join3(stateDir(env), "runs");
+
+// src/open.ts
+var VERSION = plugin_default.version;
+var socketPath = () => join4(resolve(stateDir()), "server.sock");
+var SOCKET_PATH_LIMIT = 103;
+var WAIT_MS = 5e3;
+var POLL_MS = 50;
+var requestControl = (method, path, payload) => new Promise((done) => {
+  const client = request({ socketPath: socketPath(), method, path, agent: false, timeout: 2e3 }, (response) => {
+    const chunks = [];
+    response.on("data", (chunk) => chunks.push(chunk));
+    response.on("end", () => done({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString() }));
+    response.on("error", () => done(void 0));
+  });
+  client.on("timeout", () => client.destroy());
+  client.on("error", () => done(void 0));
+  client.on("close", () => done(void 0));
+  client.end(payload && JSON.stringify(payload));
+});
+var serverStatus = async () => {
+  const reply = await requestControl("GET", "/status");
+  return reply?.status === 200 ? JSON.parse(reply.body) : void 0;
+};
+var isOlder = (version, than) => {
+  const [left, right] = [version, than].map((value) => value.split(".").map(Number));
+  const index = right.findIndex((part, at) => part !== (left[at] ?? 0));
+  return index >= 0 && (left[index] ?? 0) < right[index];
+};
+var waitUntil = async (isDone, deadline = Date.now() + WAIT_MS) => {
+  if (await isDone()) return true;
+  if (Date.now() > deadline) return false;
+  await sleep(POLL_MS);
+  return waitUntil(isDone, deadline);
+};
+var SERVER_ENV = ["PATH", "HOME", "TZ", "LANG", "GITHUB_VRT_IDLE_MS"];
+var serverEnv = () => Object.fromEntries(SERVER_ENV.map((name) => [name, process.env[name]]));
+var startServer = () => {
+  const root = resolve(stateDir());
+  mkdirSync(root, { recursive: true, mode: 448 });
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./serve.mjs", import.meta.url))], {
+    cwd: root,
+    env: { ...serverEnv(), GITHUB_VRT_STATE_DIR: root },
+    detached: true,
+    stdio: "ignore"
+  });
+  child.on("error", () => {
+  });
+  child.unref();
+};
+var ensureServer = async () => {
+  if (Buffer.byteLength(socketPath()) > SOCKET_PATH_LIMIT) {
+    throw new Error(`\u4FDD\u5B58\u5148\u306E\u30D1\u30B9\u304C\u9577\u3059\u304E\u307E\u3059\uFF08${socketPath()}\uFF09\u3002GITHUB_VRT_STATE_DIR \u3092\u77ED\u3044\u30D1\u30B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044`);
+  }
+  const running = await serverStatus();
+  if (running && !isOlder(running.version, VERSION)) return;
+  if (running) {
+    await requestControl("POST", "/shutdown");
+    if (!await waitUntil(async () => !await serverStatus())) throw new Error("\u53E4\u3044\u30B5\u30FC\u30D0\u30FC\u304C\u7D42\u4E86\u3057\u307E\u305B\u3093");
+  }
+  startServer();
+  if (!await waitUntil(async () => Boolean(await serverStatus()))) throw new Error("\u30B5\u30FC\u30D0\u30FC\u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093");
+};
+var launchBrowser = (url) => new Promise((done, reject) => {
+  const command = process.env.GITHUB_VRT_BROWSER || (process.platform === "darwin" ? "open" : "xdg-open");
+  const child = spawn(command, [url], { detached: true, stdio: "ignore" });
+  const timer = setTimeout(() => {
+    child.unref();
+    done();
+  }, WAIT_MS);
+  child.on("error", (error) => {
+    clearTimeout(timer);
+    reject(error);
+  });
+  child.on("exit", (code) => {
+    clearTimeout(timer);
+    if (code === 0) return done();
+    reject(new Error(`\u30D6\u30E9\u30A6\u30B6\u3092\u958B\u304F\u30B3\u30DE\u30F3\u30C9\u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08\u7D42\u4E86\u30B3\u30FC\u30C9 ${code}\uFF09`));
+  });
+});
+async function openRun(id) {
+  const { CI, SSH_CONNECTION, GITHUB_VRT_BROWSER } = process.env;
+  if (!GITHUB_VRT_BROWSER && (CI || SSH_CONNECTION)) {
+    console.log("\u8868\u793A: \u3053\u306E\u74B0\u5883\u3067\u306F\u30D6\u30E9\u30A6\u30B6\u3092\u958B\u304D\u307E\u305B\u3093");
+    return;
+  }
+  await ensureServer();
+  const reply = await requestControl("POST", "/announce", { id });
+  if (reply?.status !== 200) throw new Error("\u30B5\u30FC\u30D0\u30FC\u306B\u6BD4\u8F03\u3092\u77E5\u3089\u305B\u3089\u308C\u307E\u305B\u3093");
+  const result = JSON.parse(reply.body);
+  if (result.delivered) {
+    console.log("\u8868\u793A: \u958B\u3044\u3066\u3044\u308B\u753B\u9762\u306B\u65B0\u7740\u3092\u51FA\u3057\u307E\u3057\u305F");
+    return;
+  }
+  await launchBrowser(result.url);
+  console.log("\u8868\u793A: \u30D6\u30E9\u30A6\u30B6\u3067\u958B\u304D\u307E\u3057\u305F");
+}
+
 // src/report.ts
 import { readFile as readFile2 } from "node:fs/promises";
-import { join as join3 } from "node:path";
-
-// src/viewer.ts
-var VIEWER = `
-<dialog id="viewer" aria-labelledby="viewer-title">
-  <div class="viewer-bar">
-    <h2 id="viewer-title"></h2>
-    <div class="segments" id="viewer-views" role="group" aria-label="\u8868\u793A">
-      <button data-view="base">\u5909\u66F4\u524D</button>
-      <button data-view="head">\u5909\u66F4\u5F8C</button>
-      <button data-view="diff">\u5DEE\u5206\u306E\u307F</button>
-      <button data-view="overlay">\u91CD\u306D\u308B</button>
-    </div>
-    <div class="segments" id="viewer-zoom" role="group" aria-label="\u500D\u7387">
-      <button data-zoom="fit">\u5E45\u306B\u5408\u308F\u305B\u308B</button>
-      <button data-zoom="1">100%</button>
-      <button data-zoom="2">200%</button>
-    </div>
-    <div class="viewer-move">
-      <button id="viewer-previous">\u524D\u3078</button>
-      <button id="viewer-next">\u6B21\u3078</button>
-    </div>
-    <button class="viewer-close" id="viewer-close">\u9589\u3058\u308B</button>
-    <div class="viewer-foot">
-      <p class="viewer-hint">Space \u3067\u5909\u66F4\u524D\u3068\u5909\u66F4\u5F8C\u3092\u5207\u308A\u66FF\u3048\u3001\u2190 \u2192 \u3067\u524D\u5F8C\u306E\u753B\u50CF\u3078</p>
-      <label class="fade" id="viewer-fade">\u5909\u66F4\u524D<input type="range" min="0" max="100" value="50" aria-label="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055">\u5909\u66F4\u5F8C</label>
-    </div>
-  </div>
-  <div class="viewer-canvas" id="viewer-canvas" tabindex="0" role="region" aria-label="\u753B\u50CF">
-    <div class="viewer-stage" id="viewer-stage">
-      <img data-layer="base" alt="\u5909\u66F4\u524D">
-      <img data-layer="head" alt="\u5909\u66F4\u5F8C">
-      <img data-layer="diff" alt="">
-    </div>
-  </div>
-</dialog>
-`;
-var clientScript = (dateFormat) => `
-{
-document.getElementById('app').dataset.started = ''
-document.documentElement.classList.add('ready')
-const time = document.querySelector('time')
-time.textContent = new Date(time.dateTime).toLocaleString('ja-JP', ${JSON.stringify(dateFormat)})
-const syncNav = () => {
-  const nav = document.getElementById('nav')
-  if (!nav) return
-  document.documentElement.style.setProperty('--header', document.querySelector('header').offsetHeight + 'px')
-  document.querySelector('.nav-toggle').setAttribute('aria-expanded', String(getComputedStyle(nav).display !== 'none'))
-}
-syncNav()
-window.addEventListener('resize', syncNav)
-
-const VIEWS_BY_STATUS = { changed: ['base', 'head', 'diff', 'overlay'], added: ['head'], removed: ['base'] }
-const LAYERS_BY_VIEW = { base: ['base'], head: ['head'], diff: ['head', 'diff'], overlay: ['base', 'head'] }
-const find = (id) => document.getElementById(id)
-const variants = [...document.querySelectorAll('.variant')]
-const neighbor = (step) => {
-  const visible = variants.filter((variant) => variant.checkVisibility())
-  return variants.indexOf(visible[visible.indexOf(variants[state.index]) + step])
-}
-const dialog = find('viewer')
-const canvas = find('viewer-canvas')
-const stage = find('viewer-stage')
-const fade = find('viewer-fade')
-const layers = [...stage.querySelectorAll('img')]
-const state = { index: 0, view: 'head', zoom: 'fit' }
-
-const viewsOf = () => VIEWS_BY_STATUS[variants[state.index].dataset.status]
-
-const press = (group, name, value) => {
-  for (const button of find(group).querySelectorAll('button')) {
-    button.setAttribute('aria-pressed', String(button.dataset[name] === value))
-  }
-}
-
-const resize = () => {
-  const loaded = layers.filter((image) => image.getAttribute('src') && image.naturalWidth > 0)
-  if (loaded.length === 0) return
-  const width = Math.max(...loaded.map((image) => image.naturalWidth))
-  const height = Math.max(...loaded.map((image) => image.naturalHeight))
-  const padding = getComputedStyle(canvas)
-  const available = canvas.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight)
-  const scale = state.zoom === 'fit' ? Math.min(1, available / width) : Number(state.zoom)
-  for (const image of loaded) image.style.width = image.naturalWidth * scale + 'px'
-  stage.style.width = width * scale + 'px'
-  stage.style.height = height * scale + 'px'
-}
-
-const setView = (view) => {
-  state.view = view
-  const overlay = view === 'overlay'
-  for (const image of layers) image.hidden = !LAYERS_BY_VIEW[view].includes(image.dataset.layer)
-  fade.style.visibility = overlay ? '' : 'hidden'
-  layers[1].style.opacity = overlay ? fade.querySelector('input').value / 100 : 1
-  press('viewer-views', 'view', view)
-}
-
-const setZoom = (zoom) => {
-  const x = (canvas.scrollLeft + canvas.clientWidth / 2) / canvas.scrollWidth
-  const y = (canvas.scrollTop + canvas.clientHeight / 2) / canvas.scrollHeight
-  state.zoom = zoom
-  press('viewer-zoom', 'zoom', zoom)
-  resize()
-  canvas.scrollTo(x * canvas.scrollWidth - canvas.clientWidth / 2, y * canvas.scrollHeight - canvas.clientHeight / 2)
-}
-
-const show = (index, requested) => {
-  const focused = document.activeElement
-  const variant = variants[index]
-  state.index = index
-  const views = viewsOf()
-  const size = document.createElement('span')
-  size.textContent = variant.querySelector('.variant-name b').textContent
-  find('viewer-title').replaceChildren(variant.closest('.screen').querySelector('h2').textContent, size)
-  for (const button of find('viewer-views').children) button.hidden = !views.includes(button.dataset.view)
-  find('viewer-previous').disabled = neighbor(-1) < 0
-  find('viewer-next').disabled = neighbor(1) < 0
-  for (const image of layers) {
-    const source = variant.querySelector('img[data-layer="' + image.dataset.layer + '"]')
-    image.style.width = ''
-    image.removeAttribute('src')
-    if (source) image.src = source.src
-  }
-  setView(views.includes(requested) ? requested : views[0])
-  resize()
-  canvas.scrollTo(0, 0)
-  if (focused.disabled || focused.hidden) canvas.focus({ preventScroll: true })
-}
-
-const move = (step) => {
-  const next = neighbor(step)
-  if (next >= 0) show(next, state.view)
-}
-
-document.querySelector('main').addEventListener('click', (event) => {
-  const button = event.target.closest('.zoom')
-  if (!button) return
-  dialog.showModal()
-  press('viewer-zoom', 'zoom', state.zoom)
-  const variant = button.closest('.variant')
-  const mode = variant.querySelector('[type=radio]:checked')?.value ?? 'side'
-  show(variants.indexOf(variant), mode === 'side' ? button.dataset.view : mode)
-  canvas.focus()
-})
-
-dialog.querySelector('.viewer-bar').addEventListener('click', (event) => {
-  const button = event.target.closest('button')
-  if (!button) return
-  if (button.id === 'viewer-close') return dialog.close()
-  if (button.id === 'viewer-previous') move(-1)
-  if (button.id === 'viewer-next') move(1)
-  if (button.dataset.view) setView(button.dataset.view)
-  if (button.dataset.zoom) setZoom(button.dataset.zoom)
-  if (event.detail > 0) canvas.focus({ preventScroll: true })
-})
-
-document.querySelector('main').addEventListener('focusin', ({ target, relatedTarget }) => {
-  if (dialog.contains(relatedTarget) || !target.matches(':focus-visible')) return
-  if (target.getBoundingClientRect().top >= document.querySelector('header').getBoundingClientRect().bottom) return
-  target.scrollIntoView({ block: 'start' })
-})
-
-fade.addEventListener('input', () => setView('overlay'))
-
-dialog.addEventListener('keydown', (event) => {
-  if (event.target.closest('input')) return
-  if (event.key === 'ArrowLeft' && canvas.scrollWidth <= canvas.clientWidth) move(-1)
-  if (event.key === 'ArrowRight' && canvas.scrollWidth <= canvas.clientWidth) move(1)
-  if (event.key !== ' ' || event.target.closest('button')) return
-  event.preventDefault()
-  if (!event.repeat && viewsOf().length > 1) setView(state.view === 'base' ? 'head' : 'base')
-})
-
-document.onkeydown = (event) => {
-  const nav = find('nav')
-  if (event.key !== 'Escape' || dialog.open || !nav?.checkVisibility()) return
-  if (getComputedStyle(nav).position !== 'fixed') return
-  const toggle = document.querySelector('.nav-toggle')
-  toggle.click()
-  toggle.focus()
-}
-
-for (const image of layers) image.addEventListener('load', resize)
-window.addEventListener('resize', () => dialog.open && resize())
-}
-`;
+import { join as join5 } from "node:path";
 
 // src/style.ts
-var STYLE = `
+var THEME = `
 :root {
   color-scheme: light dark;
   --bg: #ffffff;
@@ -2765,7 +2707,8 @@ var STYLE = `
     --removed: #ff8a80;
   }
 }
-html { scroll-padding-top: calc(var(--header) + 16px); }
+`;
+var STYLE = `${THEME}html { scroll-padding-top: calc(var(--header) + 16px); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
@@ -3014,6 +2957,232 @@ html:not(.ready) .zoom { cursor: default; pointer-events: none; }
 }
 `;
 
+// src/page.ts
+var escapeHtml = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+var STYLE2 = `${THEME}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  display: flex;
+  height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.6 ui-sans-serif, system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, p { margin: 0; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+nav { flex: none; width: 260px; overflow: auto; border-right: 1px solid var(--line); background: var(--bg); }
+nav ul { margin: 0; padding: 8px; list-style: none; }
+nav a, .broken { display: grid; padding: 8px; border-radius: 6px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+nav a:hover { background: var(--well); }
+nav a[aria-current] { background: var(--well); box-shadow: inset 3px 0 0 var(--accent); }
+.sub, .broken span { color: var(--muted); font-size: 12px; }
+.badge { justify-self: start; padding: 0 8px; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); font-size: 12px; }
+main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+header div { display: flex; flex-wrap: wrap; gap: 0 20px; align-items: baseline; min-width: 0; }
+h1 { font-size: 15px; overflow-wrap: anywhere; }
+.links { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 13px; }
+button { flex: none; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+#status { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 0 16px; background: var(--well); overflow-wrap: anywhere; }
+#status:not(:empty) { padding-block: 6px; }
+iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+.notice { padding: 32px 16px; color: var(--muted); }
+body.nav-closed nav { display: none; }
+@media (max-width: 799.98px) {
+  nav { position: fixed; z-index: 1; top: var(--top, 56px); bottom: 0; left: 0; display: none; width: min(300px, 85vw); box-shadow: 0 12px 32px rgb(0 0 0 / 0.24); }
+  body.nav-open nav { display: block; }
+}
+`;
+
+// src/viewer.ts
+var VIEWER = `
+<dialog id="viewer" aria-labelledby="viewer-title">
+  <div class="viewer-bar">
+    <h2 id="viewer-title"></h2>
+    <div class="segments" id="viewer-views" role="group" aria-label="\u8868\u793A">
+      <button data-view="base">\u5909\u66F4\u524D</button>
+      <button data-view="head">\u5909\u66F4\u5F8C</button>
+      <button data-view="diff">\u5DEE\u5206\u306E\u307F</button>
+      <button data-view="overlay">\u91CD\u306D\u308B</button>
+    </div>
+    <div class="segments" id="viewer-zoom" role="group" aria-label="\u500D\u7387">
+      <button data-zoom="fit">\u5E45\u306B\u5408\u308F\u305B\u308B</button>
+      <button data-zoom="1">100%</button>
+      <button data-zoom="2">200%</button>
+    </div>
+    <div class="viewer-move">
+      <button id="viewer-previous">\u524D\u3078</button>
+      <button id="viewer-next">\u6B21\u3078</button>
+    </div>
+    <button class="viewer-close" id="viewer-close">\u9589\u3058\u308B</button>
+    <div class="viewer-foot">
+      <p class="viewer-hint">Space \u3067\u5909\u66F4\u524D\u3068\u5909\u66F4\u5F8C\u3092\u5207\u308A\u66FF\u3048\u3001\u2190 \u2192 \u3067\u524D\u5F8C\u306E\u753B\u50CF\u3078</p>
+      <label class="fade" id="viewer-fade">\u5909\u66F4\u524D<input type="range" min="0" max="100" value="50" aria-label="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055">\u5909\u66F4\u5F8C</label>
+    </div>
+  </div>
+  <div class="viewer-canvas" id="viewer-canvas" tabindex="0" role="region" aria-label="\u753B\u50CF">
+    <div class="viewer-stage" id="viewer-stage">
+      <img data-layer="base" alt="\u5909\u66F4\u524D">
+      <img data-layer="head" alt="\u5909\u66F4\u5F8C">
+      <img data-layer="diff" alt="">
+    </div>
+  </div>
+</dialog>
+`;
+var clientScript = (dateFormat) => `
+{
+document.getElementById('app').dataset.started = ''
+document.documentElement.classList.add('ready')
+const time = document.querySelector('time')
+time.textContent = new Date(time.dateTime).toLocaleString('ja-JP', ${JSON.stringify(dateFormat)})
+const syncNav = () => {
+  const nav = document.getElementById('nav')
+  if (!nav) return
+  document.documentElement.style.setProperty('--header', document.querySelector('header').offsetHeight + 'px')
+  document.querySelector('.nav-toggle').setAttribute('aria-expanded', String(getComputedStyle(nav).display !== 'none'))
+}
+syncNav()
+window.addEventListener('resize', syncNav)
+
+const VIEWS_BY_STATUS = { changed: ['base', 'head', 'diff', 'overlay'], added: ['head'], removed: ['base'] }
+const LAYERS_BY_VIEW = { base: ['base'], head: ['head'], diff: ['head', 'diff'], overlay: ['base', 'head'] }
+const find = (id) => document.getElementById(id)
+const variants = [...document.querySelectorAll('.variant')]
+const neighbor = (step) => {
+  const visible = variants.filter((variant) => variant.checkVisibility())
+  return variants.indexOf(visible[visible.indexOf(variants[state.index]) + step])
+}
+const dialog = find('viewer')
+const canvas = find('viewer-canvas')
+const stage = find('viewer-stage')
+const fade = find('viewer-fade')
+const layers = [...stage.querySelectorAll('img')]
+const state = { index: 0, view: 'head', zoom: 'fit' }
+
+const viewsOf = () => VIEWS_BY_STATUS[variants[state.index].dataset.status]
+
+const press = (group, name, value) => {
+  for (const button of find(group).querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset[name] === value))
+  }
+}
+
+const resize = () => {
+  const loaded = layers.filter((image) => image.getAttribute('src') && image.naturalWidth > 0)
+  if (loaded.length === 0) return
+  const width = Math.max(...loaded.map((image) => image.naturalWidth))
+  const height = Math.max(...loaded.map((image) => image.naturalHeight))
+  const padding = getComputedStyle(canvas)
+  const available = canvas.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight)
+  const scale = state.zoom === 'fit' ? Math.min(1, available / width) : Number(state.zoom)
+  for (const image of loaded) image.style.width = image.naturalWidth * scale + 'px'
+  stage.style.width = width * scale + 'px'
+  stage.style.height = height * scale + 'px'
+}
+
+const setView = (view) => {
+  state.view = view
+  const overlay = view === 'overlay'
+  for (const image of layers) image.hidden = !LAYERS_BY_VIEW[view].includes(image.dataset.layer)
+  fade.style.visibility = overlay ? '' : 'hidden'
+  layers[1].style.opacity = overlay ? fade.querySelector('input').value / 100 : 1
+  press('viewer-views', 'view', view)
+}
+
+const setZoom = (zoom) => {
+  const x = (canvas.scrollLeft + canvas.clientWidth / 2) / canvas.scrollWidth
+  const y = (canvas.scrollTop + canvas.clientHeight / 2) / canvas.scrollHeight
+  state.zoom = zoom
+  press('viewer-zoom', 'zoom', zoom)
+  resize()
+  canvas.scrollTo(x * canvas.scrollWidth - canvas.clientWidth / 2, y * canvas.scrollHeight - canvas.clientHeight / 2)
+}
+
+const show = (index, requested) => {
+  const focused = document.activeElement
+  const variant = variants[index]
+  state.index = index
+  const views = viewsOf()
+  const size = document.createElement('span')
+  size.textContent = variant.querySelector('.variant-name b').textContent
+  find('viewer-title').replaceChildren(variant.closest('.screen').querySelector('h2').textContent, size)
+  for (const button of find('viewer-views').children) button.hidden = !views.includes(button.dataset.view)
+  find('viewer-previous').disabled = neighbor(-1) < 0
+  find('viewer-next').disabled = neighbor(1) < 0
+  for (const image of layers) {
+    const source = variant.querySelector('img[data-layer="' + image.dataset.layer + '"]')
+    image.style.width = ''
+    image.removeAttribute('src')
+    if (source) image.src = source.src
+  }
+  setView(views.includes(requested) ? requested : views[0])
+  resize()
+  canvas.scrollTo(0, 0)
+  if (focused.disabled || focused.hidden) canvas.focus({ preventScroll: true })
+}
+
+const move = (step) => {
+  const next = neighbor(step)
+  if (next >= 0) show(next, state.view)
+}
+
+document.querySelector('main').addEventListener('click', (event) => {
+  const button = event.target.closest('.zoom')
+  if (!button) return
+  dialog.showModal()
+  press('viewer-zoom', 'zoom', state.zoom)
+  const variant = button.closest('.variant')
+  const mode = variant.querySelector('[type=radio]:checked')?.value ?? 'side'
+  show(variants.indexOf(variant), mode === 'side' ? button.dataset.view : mode)
+  canvas.focus()
+})
+
+dialog.querySelector('.viewer-bar').addEventListener('click', (event) => {
+  const button = event.target.closest('button')
+  if (!button) return
+  if (button.id === 'viewer-close') return dialog.close()
+  if (button.id === 'viewer-previous') move(-1)
+  if (button.id === 'viewer-next') move(1)
+  if (button.dataset.view) setView(button.dataset.view)
+  if (button.dataset.zoom) setZoom(button.dataset.zoom)
+  if (event.detail > 0) canvas.focus({ preventScroll: true })
+})
+
+document.querySelector('main').addEventListener('focusin', ({ target, relatedTarget }) => {
+  if (dialog.contains(relatedTarget) || !target.matches(':focus-visible')) return
+  if (target.getBoundingClientRect().top >= document.querySelector('header').getBoundingClientRect().bottom) return
+  target.scrollIntoView({ block: 'start' })
+})
+
+fade.addEventListener('input', () => setView('overlay'))
+
+dialog.addEventListener('keydown', (event) => {
+  if (event.target.closest('input')) return
+  if (event.key === 'ArrowLeft' && canvas.scrollWidth <= canvas.clientWidth) move(-1)
+  if (event.key === 'ArrowRight' && canvas.scrollWidth <= canvas.clientWidth) move(1)
+  if (event.key !== ' ' || event.target.closest('button')) return
+  event.preventDefault()
+  if (!event.repeat && viewsOf().length > 1) setView(state.view === 'base' ? 'head' : 'base')
+})
+
+document.onkeydown = (event) => {
+  const nav = find('nav')
+  if (event.key !== 'Escape' || dialog.open || !nav?.checkVisibility()) return
+  if (getComputedStyle(nav).position !== 'fixed') return
+  const toggle = document.querySelector('.nav-toggle')
+  toggle.click()
+  toggle.focus()
+}
+
+for (const image of layers) image.addEventListener('load', resize)
+window.addEventListener('resize', () => dialog.open && resize())
+}
+`;
+
 // src/thumbnail.ts
 var import_pngjs2 = __toESM(require_png(), 1);
 var HEIGHT = 108;
@@ -3060,16 +3229,15 @@ var writeAverage = (target, offset, { image, columns, rows, sums }) => {
 };
 
 // src/report.ts
-var escapeHtml = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 var LAYERS = [
   {
     name: "base",
-    read: ({ baselineDir: baselineDir2 }, key) => readFile2(join3(baselineDir2, `${key}.png`)),
+    read: ({ baselineDir: baselineDir2 }, key) => readFile2(join5(baselineDir2, `${key}.png`)),
     statuses: ["changed", "removed"]
   },
   {
     name: "head",
-    read: ({ currentDir: currentDir2 }, key) => readFile2(join3(currentDir2, `${key}.png`)),
+    read: ({ currentDir: currentDir2 }, key) => readFile2(join5(currentDir2, `${key}.png`)),
     statuses: ["changed", "added"]
   },
   { name: "diff", read: readDiffImage, statuses: ["changed"] },
@@ -3077,7 +3245,7 @@ var LAYERS = [
     name: "thumbnail",
     read: async ({ baselineDir: baselineDir2, currentDir: currentDir2, report }, key) => {
       const removed = report.comparisons.some((item) => item.key === key && item.status === "removed");
-      return createThumbnail(await readFile2(join3(removed ? baselineDir2 : currentDir2, `${key}.png`)));
+      return createThumbnail(await readFile2(join5(removed ? baselineDir2 : currentDir2, `${key}.png`)));
     },
     statuses: ["changed", "added", "removed"]
   }
@@ -3278,23 +3446,10 @@ ${VIEWER}
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir as mkdir2, readdir as readdir2, readFile as readFile3, rename, rm, writeFile as writeFile2 } from "node:fs/promises";
-import { basename, dirname, join as join5, resolve } from "node:path";
+import { basename, dirname, join as join6, resolve as resolve2 } from "node:path";
 import { promisify } from "node:util";
-
-// src/run.ts
-import { homedir } from "node:os";
-import { join as join4 } from "node:path";
-var RUN_FILE = "run.json";
-var REPORT_FILE = "report.html";
-var runsDir = (env = process.env) => join4(
-  env.GITHUB_VRT_STATE_DIR || join4(env.XDG_STATE_HOME || join4(homedir(), ".local", "state"), "github-vrt"),
-  "runs"
-);
-
-// src/save-run.ts
 var KEPT_RUNS = 20;
 var STALE_AFTER_MS = 24 * 60 * 60 * 1e3;
-var RUN_ID = /^\d{8}T\d{9}Z-[0-9a-f]{8}$/;
 var DIR_MODE = 448;
 var FILE_MODE = 384;
 async function saveRun(input) {
@@ -3311,11 +3466,11 @@ async function saveRun(input) {
     headSha: input.headSha,
     screens: screensOf(input.report)
   };
-  const root = resolve(runsDir());
+  const root = resolve2(runsDir());
   await mkdir2(root, { recursive: true, mode: DIR_MODE });
   await chmod(root, DIR_MODE);
-  const staging = join5(root, `.tmp-${run.id}`);
-  const destination = join5(root, run.id);
+  const staging = join6(root, `.tmp-${run.id}`);
+  const destination = join6(root, run.id);
   try {
     await writeRun(staging, run, input);
     await rename(staging, destination);
@@ -3355,16 +3510,16 @@ function screensOf(report) {
 }
 async function writeRun(directory, run, input) {
   await mkdir2(directory, { mode: DIR_MODE });
-  const write = (name, data) => writeFile2(join5(directory, name), data, { mode: FILE_MODE });
+  const write = (name, data) => writeFile2(join6(directory, name), data, { mode: FILE_MODE });
   for (const [side, source] of [["base", input.baselineDir], ["head", input.currentDir]]) {
-    await mkdir2(join5(directory, side), { mode: DIR_MODE });
+    await mkdir2(join6(directory, side), { mode: DIR_MODE });
     for (const name of (await readdir2(source)).filter((file) => file.endsWith(".png"))) {
-      await write(join5(side, name), await readFile3(join5(source, name)));
+      await write(join6(side, name), await readFile3(join6(source, name)));
     }
   }
-  await mkdir2(join5(directory, "diff"), { mode: DIR_MODE });
+  await mkdir2(join6(directory, "diff"), { mode: DIR_MODE });
   for (const [key, image] of input.report.diffImages) {
-    await write(join5("diff", `${key}.png`), image);
+    await write(join6("diff", `${key}.png`), image);
   }
   await write(REPORT_FILE, await readFile3(input.reportFile));
   await write(RUN_FILE, JSON.stringify(run, null, 2));
@@ -3375,8 +3530,8 @@ async function prune(root, saved) {
   );
   const entries = await Promise.all(
     directories.map(async ({ name }) => ({
-      path: join5(root, name),
-      run: name.startsWith(".tmp-") ? void 0 : await readRun(join5(root, name))
+      path: join6(root, name),
+      run: name.startsWith(".tmp-") ? void 0 : await readRun(join6(root, name))
     }))
   );
   const readable = entries.flatMap(({ path, run }) => run ? [{ path, run }] : []);
@@ -3399,7 +3554,7 @@ var isStoredRun = (value) => {
 };
 async function readRun(directory) {
   try {
-    const value = JSON.parse(await readFile3(join5(directory, RUN_FILE), "utf8"));
+    const value = JSON.parse(await readFile3(join6(directory, RUN_FILE), "utf8"));
     return isStoredRun(value) ? value : void 0;
   } catch {
     return void 0;
@@ -3418,7 +3573,7 @@ async function isStale(path) {
 var USAGE = `\u4F7F\u3044\u65B9:
   node vrt.mjs --base \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA --head \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA --out \u30D5\u30A1\u30A4\u30EB.html
     [--title \u898B\u51FA\u3057] [--min-diff-pixels ${config.minDiffPixels}] [--color-threshold ${config.colorThreshold}] [--comment \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA]
-    [--save --base-sha SHA --head-sha SHA [--pr \u756A\u53F7] [--repo-dir \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA]]
+    [--save --base-sha SHA --head-sha SHA [--pr \u756A\u53F7] [--repo-dir \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA] [--open]]
 
   2 \u3064\u306E\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u306E\u540C\u3058\u540D\u524D\u306E PNG \u3092\u6BD4\u3079\u3001\u5DEE\u5206\u306E\u3042\u308B\u753B\u9762\u3060\u3051\u3092 1 \u30D5\u30A1\u30A4\u30EB\u306E HTML \u306B\u307E\u3068\u3081\u308B\u3002
   \u6A19\u6E96\u51FA\u529B\u306F\u8981\u7D04\u3060\u3051\u3002\u753B\u50CF\u3092\u958B\u304B\u305A\u306B\u3001\u3069\u306E\u753B\u9762\u304C\u3069\u308C\u3060\u3051\u5909\u308F\u3063\u305F\u304B\u3092\u5224\u65AD\u3067\u304D\u308B
@@ -3434,6 +3589,9 @@ var USAGE = `\u4F7F\u3044\u65B9:
     \u524D\u56DE\u5206\u3068\u3001\u65B0\u3057\u3044\u9806\u3067 20 \u4EF6\u3092\u8D85\u3048\u308B\u5206\u306F\u6D88\u3059\u3002\u4FDD\u5B58\u306B\u5931\u6557\u3057\u3066\u3082\u7D42\u4E86\u30B3\u30FC\u30C9\u306F\u5909\u3048\u306A\u3044
   --base-sha\u30FB--head-sha: \u6BD4\u3079\u305F\u30B3\u30DF\u30C3\u30C8\uFF087\u301C40 \u6841\u306E 16 \u9032\uFF09\u3002--save \u3067\u306F\u5FC5\u9808
   --pr: PR \u756A\u53F7\u3002--repo-dir: \u5BFE\u8C61\u306E\u30EA\u30DD\u30B8\u30C8\u30EA\uFF08\u65E2\u5B9A\u306F\u30AB\u30EC\u30F3\u30C8\uFF09
+  --open: \u4FDD\u5B58\u3057\u305F\u6BD4\u8F03\u3092\u30D6\u30E9\u30A6\u30B6\u306E\u4E00\u89A7\u753B\u9762\u306B\u51FA\u3059\u3002--save \u304C\u5FC5\u9808\u3002\u753B\u9762\u3092\u958B\u3044\u3066\u3044\u308C\u3070\u65B0\u7740\u304C\u51FA\u3066\u3001
+    \u7121\u3051\u308C\u3070\u65E2\u5B9A\u306E\u30D6\u30E9\u30A6\u30B6\u3067\u958B\u304F\uFF08GITHUB_VRT_BROWSER \u3067\u958B\u304F\u30B3\u30DE\u30F3\u30C9\u3092\u5909\u3048\u3089\u308C\u308B\uFF09\u3002
+    CI \u3068 SSH \u306E\u63A5\u7D9A\u5148\u3067\u306F\u958B\u304B\u306A\u3044\u3002\u8868\u793A\u306B\u5931\u6557\u3057\u3066\u3082\u7D42\u4E86\u30B3\u30FC\u30C9\u306F\u5909\u3048\u306A\u3044
   PR \u3078\u8F09\u305B\u308B: gh pr-artifact publish <PR> '\u30D5\u30A1\u30A4\u30EB.html#VRT'`;
 var STATUS_LABELS = { changed: "\u5909\u66F4", added: "\u8FFD\u52A0", removed: "\u524A\u9664", unchanged: "\u4E00\u81F4" };
 var fail = (message) => {
@@ -3444,11 +3602,22 @@ var describe = ({ key, status, diffPixels, diffRatio, sizeChanged }) => {
   const amount = status === "changed" ? ` ${(diffRatio * 100).toFixed(2)}% (${diffPixels}px)` : "";
   return `  ${STATUS_LABELS[status]} ${key}${amount}${sizeChanged ? " \u30B5\u30A4\u30BA\u5909\u5316\u3042\u308A" : ""}`;
 };
+var messageOf = (error) => error instanceof Error ? error.message : String(error);
 var trySave = async (input) => {
   try {
-    console.log(`\u4FDD\u5B58: ${await saveRun(input)}`);
+    const destination = await saveRun(input);
+    console.log(`\u4FDD\u5B58: ${destination}`);
+    return destination;
   } catch (error) {
-    console.error(`\u4FDD\u5B58\u306B\u5931\u6557: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`\u4FDD\u5B58\u306B\u5931\u6557: ${messageOf(error)}`);
+    return void 0;
+  }
+};
+var tryOpen = async (destination) => {
+  try {
+    await openRun(basename2(destination));
+  } catch (error) {
+    console.error(`\u8868\u793A\u306B\u5931\u6557: ${messageOf(error)}`);
   }
 };
 var parseSaveOptions = ({
@@ -3463,7 +3632,7 @@ var parseSaveOptions = ({
     pullRequest: pr === void 0 ? void 0 : Number(pr),
     baseSha: sha("--base-sha", baseSha),
     headSha: sha("--head-sha", headSha),
-    repoDir: resolve2(repoDir ?? ".")
+    repoDir: resolve3(repoDir ?? ".")
   };
 };
 var { values } = parseArgs({
@@ -3477,6 +3646,7 @@ var { values } = parseArgs({
     "color-threshold": { type: "string", default: String(config.colorThreshold) },
     help: { type: "boolean", default: false },
     save: { type: "boolean", default: false },
+    open: { type: "boolean", default: false },
     pr: { type: "string" },
     "base-sha": { type: "string" },
     "head-sha": { type: "string" },
@@ -3487,11 +3657,11 @@ if (values.help) {
   console.log(USAGE);
   process.exit(0);
 }
-var baselineDir = resolve2(values.base ?? fail(USAGE));
-var currentDir = resolve2(values.head ?? fail(USAGE));
-var outFile = resolve2(values.out ?? fail(USAGE));
+var baselineDir = resolve3(values.base ?? fail(USAGE));
+var currentDir = resolve3(values.head ?? fail(USAGE));
+var outFile = resolve3(values.out ?? fail(USAGE));
 await rm2(outFile, { force: true });
-var commentDir = values.comment === void 0 ? void 0 : resolve2(values.comment);
+var commentDir = values.comment === void 0 ? void 0 : resolve3(values.comment);
 if (commentDir && existsSync(commentDir) && (await readdir3(commentDir)).length > 0) {
   fail(`--comment \u306E\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u304C\u7A7A\u3067\u306A\u3044: ${commentDir}`);
 }
@@ -3499,6 +3669,7 @@ var minDiffPixels = Number(values["min-diff-pixels"]);
 if (!(minDiffPixels >= 0)) fail("--min-diff-pixels \u306F 0 \u4EE5\u4E0A\u306E\u6570\u3067\u6307\u5B9A\u3059\u308B");
 var colorThreshold = Number(values["color-threshold"]);
 if (!(colorThreshold >= 0 && colorThreshold <= 1)) fail("--color-threshold \u306F 0 \u4EE5\u4E0A 1 \u4EE5\u4E0B\u306E\u6570\u3067\u6307\u5B9A\u3059\u308B");
+if (values.open && !values.save) fail("--open \u306F --save \u3068\u4E00\u7DD2\u306B\u6307\u5B9A\u3059\u308B");
 var saveOptions = values.save ? parseSaveOptions(values) : void 0;
 for (const dir of [baselineDir, currentDir]) {
   if (!existsSync(dir)) fail(`\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u304C\u7121\u3044: ${dir}`);
@@ -3521,9 +3692,11 @@ try {
     ].join("\n")
   );
   if (saveOptions) {
-    await trySave({ ...saveOptions, report, baselineDir, currentDir, reportFile: outFile, title: values.title });
+    const input = { ...saveOptions, report, baselineDir, currentDir, reportFile: outFile, title: values.title };
+    const destination = await trySave(input);
+    if (destination && values.open) await tryOpen(destination);
   }
 } catch (error) {
-  console.error(`\u6BD4\u8F03\u306B\u5931\u6557: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`\u6BD4\u8F03\u306B\u5931\u6557: ${messageOf(error)}`);
   process.exitCode = 1;
 }

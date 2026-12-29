@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -429,5 +430,184 @@ describe('GitHub と同じ制約で開いたレポート', () => {
     await page.locator('img[src="data:,"]').waitFor({ state: 'detached' })
     assert.equal(await page.evaluate(() => window.keydownListeners), 1)
     await page.close()
+  })
+})
+
+describe('ローカルの一覧画面', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vb-'))
+  const state = join(root, 's')
+  const log = join(root, 'opened')
+  const browserCommand = join(root, 'browser')
+  const shared = {}
+
+  const clean = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^(GIT_|GITHUB_VRT_|XDG_|CI$|SSH_CONNECTION$)/.test(name)),
+  )
+  const env = { ...clean, GITHUB_VRT_STATE_DIR: state, GITHUB_VRT_BROWSER: browserCommand, GITHUB_VRT_IDLE_MS: '60000' }
+  const git = (repo, ...args) =>
+    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', ...args], { env: clean, encoding: 'utf8' }).trim()
+
+  const repository = (name) => {
+    const repo = join(root, name)
+    mkdirSync(repo)
+    git(repo, 'init', '-q', '-b', 'main')
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'base')
+    git(repo, 'remote', 'add', 'origin', `https://github.com/acme/${name}.git`)
+    return repo
+  }
+
+  const publish = (repo, title) => {
+    const sha = git(repo, 'rev-parse', 'HEAD')
+    const out = join(root, 'report.html')
+    const stdout = execFileSync('node', ['dist/vrt.mjs', '--base', join(root, 'base'), '--head', join(root, 'head'), '--out', out, '--title', title, '--save', '--open', '--base-sha', sha, '--head-sha', sha, '--repo-dir', repo], { env, encoding: 'utf8' })
+    return stdout.match(/^保存: .*\/(.+)$/m)[1]
+  }
+
+  const control = (method, path) =>
+    new Promise((resolve) => {
+      const client = request({ socketPath: join(state, 'server.sock'), method, path, agent: false }, (response) => {
+        response.resume()
+        response.on('end', () => resolve(true))
+      })
+      client.on('error', () => resolve(false))
+      client.end()
+    })
+
+  const openViewer = async (width, height = 900) => {
+    const context = await shared.browser.newContext({ viewport: { width, height } })
+    await context.addCookies(shared.cookies)
+    const page = await context.newPage()
+    page.setDefaultTimeout(5000)
+    const problems = []
+    page.on('pageerror', (error) => problems.push(error.message))
+    page.on('console', (message) => {
+      if (/Content Security Policy|Refused to/.test(message.text())) problems.push(message.text())
+    })
+    const connected = page.waitForRequest((sent) => sent.url().endsWith('/events'))
+    await page.goto(shared.url)
+    await (await connected).response()
+    return { context, page, problems }
+  }
+
+  before(async () => {
+    for (const [side, shade] of [['base', 255], ['head', 0]]) {
+      const png = new PNG({ width: 200, height: 200 })
+      png.data.fill(shade)
+      mkdirSync(join(root, side))
+      writeFileSync(join(root, side, 'home.png'), PNG.sync.write(png))
+    }
+    writeFileSync(browserCommand, `#!/bin/sh\necho "$1" >> '${log}'\n`)
+    chmodSync(browserCommand, 0o755)
+    shared.first = repository('first')
+    shared.second = repository('second')
+    shared.id = publish(shared.first, '最初の比較')
+    shared.url = readFileSync(log, 'utf8').trim()
+    shared.browser = await chromium.launch()
+    const context = await shared.browser.newContext()
+    const page = await context.newPage()
+    await page.goto(shared.url)
+    shared.cookies = await context.cookies()
+    shared.base = new URL(page.url()).origin
+    await context.close()
+    shared.url = `${shared.base}/runs/${shared.id}`
+  })
+  after(async () => {
+    await shared.browser?.close()
+    if (existsSync(join(state, 'server.sock'))) await control('POST', '/shutdown')
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('iframe のレポートを操作でき、CSP 違反とページのエラーが無い', async () => {
+    const { context, page, problems } = await openViewer(1440)
+    const frame = page.frameLocator('iframe')
+    await frame.locator('html.ready').waitFor()
+    await frame.getByRole('radio', { name: '差分のみ' }).check()
+    assert.equal(await frame.locator('.diff:visible').count(), 1)
+    const size = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
+    assert.deepEqual(size, [1440, 900])
+    assert.deepEqual(problems, [])
+    await context.close()
+  })
+
+  it('広い幅で隠した一覧は、開き直しても隠れたまま', async () => {
+    const { context, page } = await openViewer(1440)
+    const toggle = page.getByRole('button', { name: '一覧' })
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+    await toggle.click()
+    await page.reload()
+    assert.deepEqual([await page.locator('nav').isVisible(), await toggle.getAttribute('aria-expanded')], [false, 'false'])
+    await context.close()
+  })
+
+  it('新着は題名と一覧で知らせて表示中の比較は切り替えず、置き換わった比較はその旨を出す', async () => {
+    const { context, page, problems } = await openViewer(1440)
+    const id = publish(shared.second, '次の比較')
+    const status = page.getByRole('status')
+    await status.getByText('新しい比較: 次の比較').waitFor()
+    assert.equal(await page.title(), '(1) 最初の比較')
+    assert.equal(await page.locator('#run-list a').count(), 2)
+    assert.equal(await page.locator('.badge:visible').count(), 1)
+    assert.equal(page.url(), shared.url)
+    assert.equal(await page.locator('iframe').getAttribute('src'), `/runs/${shared.id}/report`)
+    assert.equal(await page.locator('[aria-current=page]').getAttribute('data-id'), shared.id)
+
+    await status.getByRole('link', { name: '開く' }).click()
+    await page.waitForURL(`${shared.base}/runs/${id}`)
+    assert.equal(await page.title(), '次の比較')
+    assert.equal(await page.locator('.badge:visible').count(), 0)
+
+    await page.waitForLoadState('load')
+    await page.waitForTimeout(500)
+    publish(shared.second, '撮り直し')
+    await status.getByText('この比較は新しい結果に置き換わりました').waitFor()
+    assert.equal(await page.locator('iframe').getAttribute('src'), `/runs/${id}/report`)
+    assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 1)
+    assert.deepEqual(problems, [])
+    await context.close()
+  })
+
+  it('サーバーが入れ替わる間に保存された比較も、つなぎ直した画面に新着として出す', async () => {
+    const { context, page } = await openViewer(1440)
+    await control('POST', '/shutdown')
+    publish(shared.second, '切れている間の比較')
+    await page.getByRole('status').getByText('新しい比較: 切れている間の比較').waitFor({ timeout: 10000 })
+    assert.equal(await page.locator('.badge:visible').count(), 1)
+    await context.close()
+  })
+
+  it('画面を開きすぎて更新が止まったら、その旨を出す', async () => {
+    const { context, page } = await openViewer(1440)
+    const others = []
+    for (const _ of Array(4).keys()) others.push(await openViewer(1440))
+    await page.getByRole('status').getByText('この画面の自動更新を止めました').waitFor()
+    for (const opened of [{ context }, ...others]) await opened.context.close()
+  })
+
+  it('cookie は localhost の別のポートには渡らない', async () => {
+    const received = []
+    const other = createServer((incoming, response) => {
+      received.push(incoming.headers.cookie)
+      response.end('ok')
+    })
+    await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve))
+    const { context, page } = await openViewer(1440)
+    await page.goto(`http://localhost:${other.address().port}/`)
+    assert.equal(received[0], undefined)
+    await context.close()
+    other.close()
+  })
+
+  it('390px では一覧が閉じていて、開閉でき、横スクロールが出ない', async () => {
+    const { context, page } = await openViewer(390, 844)
+    const nav = page.locator('nav')
+    const toggle = page.getByRole('button', { name: '一覧' })
+    const width = () => page.evaluate(() => document.documentElement.scrollWidth)
+    assert.deepEqual([await nav.isVisible(), await toggle.getAttribute('aria-expanded'), await width()], [false, 'false', 390])
+    await toggle.click()
+    assert.deepEqual([await nav.isVisible(), await toggle.getAttribute('aria-expanded'), await width()], [true, 'true', 390])
+    await page.keyboard.press('Escape')
+    assert.equal(await nav.isVisible(), false)
+    assert.equal(await toggle.evaluate((node) => node === document.activeElement), true)
+    await context.close()
   })
 })

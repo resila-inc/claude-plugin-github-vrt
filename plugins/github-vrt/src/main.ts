@@ -1,17 +1,18 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { writeComment } from './comment.ts'
 import { compareAll, type Comparison, differencesOf } from './compare.ts'
 import { config } from './config.ts'
+import { openRun } from './open.ts'
 import { renderReport } from './report.ts'
 import { saveRun, type SaveRunInput } from './save-run.ts'
 
 const USAGE = `使い方:
   node vrt.mjs --base ディレクトリ --head ディレクトリ --out ファイル.html
     [--title 見出し] [--min-diff-pixels ${config.minDiffPixels}] [--color-threshold ${config.colorThreshold}] [--comment ディレクトリ]
-    [--save --base-sha SHA --head-sha SHA [--pr 番号] [--repo-dir ディレクトリ]]
+    [--save --base-sha SHA --head-sha SHA [--pr 番号] [--repo-dir ディレクトリ] [--open]]
 
   2 つのディレクトリの同じ名前の PNG を比べ、差分のある画面だけを 1 ファイルの HTML にまとめる。
   標準出力は要約だけ。画像を開かずに、どの画面がどれだけ変わったかを判断できる
@@ -27,6 +28,9 @@ const USAGE = `使い方:
     前回分と、新しい順で 20 件を超える分は消す。保存に失敗しても終了コードは変えない
   --base-sha・--head-sha: 比べたコミット（7〜40 桁の 16 進）。--save では必須
   --pr: PR 番号。--repo-dir: 対象のリポジトリ（既定はカレント）
+  --open: 保存した比較をブラウザの一覧画面に出す。--save が必須。画面を開いていれば新着が出て、
+    無ければ既定のブラウザで開く（GITHUB_VRT_BROWSER で開くコマンドを変えられる）。
+    CI と SSH の接続先では開かない。表示に失敗しても終了コードは変えない
   PR へ載せる: gh pr-artifact publish <PR> 'ファイル.html#VRT'`
 
 const STATUS_LABELS = { changed: '変更', added: '追加', removed: '削除', unchanged: '一致' } as const
@@ -41,11 +45,24 @@ const describe = ({ key, status, diffPixels, diffRatio, sizeChanged }: Compariso
   return `  ${STATUS_LABELS[status]} ${key}${amount}${sizeChanged ? ' サイズ変化あり' : ''}`
 }
 
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
 const trySave = async (input: SaveRunInput) => {
   try {
-    console.log(`保存: ${await saveRun(input)}`)
+    const destination = await saveRun(input)
+    console.log(`保存: ${destination}`)
+    return destination
   } catch (error) {
-    console.error(`保存に失敗: ${error instanceof Error ? error.message : String(error)}`)
+    console.error(`保存に失敗: ${messageOf(error)}`)
+    return undefined
+  }
+}
+
+const tryOpen = async (destination: string) => {
+  try {
+    await openRun(basename(destination))
+  } catch (error) {
+    console.error(`表示に失敗: ${messageOf(error)}`)
   }
 }
 
@@ -77,6 +94,7 @@ const { values } = parseArgs({
     'color-threshold': { type: 'string', default: String(config.colorThreshold) },
     help: { type: 'boolean', default: false },
     save: { type: 'boolean', default: false },
+    open: { type: 'boolean', default: false },
     pr: { type: 'string' },
     'base-sha': { type: 'string' },
     'head-sha': { type: 'string' },
@@ -100,6 +118,7 @@ const minDiffPixels = Number(values['min-diff-pixels'])
 if (!(minDiffPixels >= 0)) fail('--min-diff-pixels は 0 以上の数で指定する')
 const colorThreshold = Number(values['color-threshold'])
 if (!(colorThreshold >= 0 && colorThreshold <= 1)) fail('--color-threshold は 0 以上 1 以下の数で指定する')
+if (values.open && !values.save) fail('--open は --save と一緒に指定する')
 const saveOptions = values.save ? parseSaveOptions(values) : undefined
 for (const dir of [baselineDir, currentDir]) {
   if (!existsSync(dir)) fail(`ディレクトリが無い: ${dir}`)
@@ -125,9 +144,11 @@ try {
     ].join('\n'),
   )
   if (saveOptions) {
-    await trySave({ ...saveOptions, report, baselineDir, currentDir, reportFile: outFile, title: values.title })
+    const input = { ...saveOptions, report, baselineDir, currentDir, reportFile: outFile, title: values.title }
+    const destination = await trySave(input)
+    if (destination && values.open) await tryOpen(destination)
   }
 } catch (error) {
-  console.error(`比較に失敗: ${error instanceof Error ? error.message : String(error)}`)
+  console.error(`比較に失敗: ${messageOf(error)}`)
   process.exitCode = 1
 }

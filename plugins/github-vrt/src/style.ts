@@ -1,4 +1,5 @@
-export const STYLE = `
+/** 明暗の配色の変数。レポートと一覧画面で共通。 */
+export const THEME = `
 :root {
   color-scheme: light dark;
   --bg: #ffffff;
@@ -23,7 +24,9 @@ export const STYLE = `
     --removed: #ff8a80;
   }
 }
-html { scroll-padding-top: calc(var(--header) + 16px); }
+`
+
+export const STYLE = `${THEME}html { scroll-padding-top: calc(var(--header) + 16px); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {

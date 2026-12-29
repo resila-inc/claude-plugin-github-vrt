@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { RUN_FILE, runsDir, type Run, type SavedScreen } from './run.ts'
@@ -67,18 +66,3 @@ export const listRuns = (): RunEntry[] =>
   directoriesIn(runsDir())
     .map(readEntry)
     .sort((a, b) => Number('error' in a) - Number('error' in b) || savedAtOf(b).localeCompare(savedAtOf(a)))
-
-const git = (...args: string[]) => {
-  const { status, stdout } = spawnSync('git', args, { encoding: 'utf8' })
-  return status === 0 ? stdout.trim() : undefined
-}
-
-/** 最初に選ぶ比較の位置。今いるリポジトリとブランチ、次にリポジトリが一致する最新を選ぶ。 */
-export const initialIndex = (entries: RunEntry[]) => {
-  const gitDir = git('rev-parse', '--path-format=absolute', '--git-common-dir')
-  if (!gitDir) return 0
-  const branch = git('branch', '--show-current')
-  const sameRepository = (entry: RunEntry) => 'run' in entry && entry.run.gitDir === gitDir
-  const sameBranch = entries.findIndex((entry) => sameRepository(entry) && 'run' in entry && entry.run.branch === branch)
-  return sameBranch >= 0 ? sameBranch : Math.max(0, entries.findIndex(sameRepository))
-}

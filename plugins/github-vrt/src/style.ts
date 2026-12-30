@@ -91,7 +91,8 @@ header p { color: var(--muted); font-size: 13px; }
 .filter.changed svg { color: var(--changed); }
 .filter.added svg { color: var(--added); }
 .filter.removed svg { color: var(--removed); }
-.fade { width: 120px; margin: 0; accent-color: var(--accent); }
+.fade { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
+.fade input { width: 120px; margin: 0; accent-color: var(--accent); }
 
 .nav-toggle, .viewer-close {
   display: grid;
@@ -272,14 +273,13 @@ html:not(.ready) .zoom { cursor: default; pointer-events: none; }
   position: absolute;
   bottom: 16px;
   left: 50%;
-  display: grid;
-  padding: 12px 20px;
+  padding: 0 16px;
   border-radius: 999px;
   background: var(--bg);
   box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgb(0 0 0 / 0.24);
   transform: translateX(-50%);
 }
-#viewer-fade input { width: 200px; }
+#viewer-fade input { width: 200px; height: 40px; }
 .viewer-canvas:focus-visible { outline-offset: -2px; }
 .viewer-stage { position: relative; margin: 0 auto; background: var(--bg); outline: 1px solid var(--line); }
 .viewer-stage img { position: absolute; top: 0; left: 0; }
@@ -296,6 +296,8 @@ html:not(.ready) .zoom { cursor: default; pointer-events: none; }
   .viewer-bar h2 { flex-basis: calc(100% - 64px); }
   .viewer-bar .segments { order: 1; }
   #viewer { --inset: 12px; }
+  .variant .fade { gap: 4px; }
+  .variant .fade input { width: 72px; }
 }
 @media (pointer: coarse) {
   .viewer-bar button, #nav button { min-height: 44px; }

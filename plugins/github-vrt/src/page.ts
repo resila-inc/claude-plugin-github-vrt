@@ -24,9 +24,9 @@ const githubLinks = ({ identity, pullRequest, baseSha, headSha }: Run) => {
     pullRequest !== undefined && Number.isInteger(pullRequest) && pullRequest > 0
       ? [
           { icon: ICONS.pullRequest, label: `PR #${pullRequest}`, href: `${repository}/pull/${pullRequest}` },
-          { icon: ICONS.diff, label: 'コードの差分', href: `${repository}/pull/${pullRequest}/files` },
+          { icon: ICONS.code, label: 'コードの差分', href: `${repository}/pull/${pullRequest}/files` },
         ]
-      : [{ icon: ICONS.diff, label: 'コードの差分', href: `${repository}/compare/${baseSha}...${headSha}` }]
+      : [{ icon: ICONS.code, label: 'コードの差分', href: `${repository}/compare/${baseSha}...${headSha}` }]
   return [...changes, { icon: ICONS.commit, label: `コミット ${headSha.slice(0, 7)}`, href: `${repository}/commit/${headSha}` }]
 }
 
@@ -92,6 +92,7 @@ time { font-variant-numeric: tabular-nums; }
 .count.removed::before { background: var(--removed); }
 
 header { display: flex; flex: none; gap: 8px 24px; align-items: center; justify-content: space-between; padding: 8px 16px 8px 8px; border-bottom: 1px solid var(--line); }
+header[inert] { background: var(--bg); filter: brightness(0.4); }
 h1 { min-width: 0; }
 .switch { display: flex; gap: 12px; align-items: center; max-width: 100%; padding: 4px 8px 4px 12px; border-radius: 8px; text-align: left; }
 .switch:hover, .switch[aria-expanded="true"] { background: var(--well); }
@@ -102,7 +103,8 @@ h1 { min-width: 0; }
 .switch .meta > * + * { margin-left: 12px; }
 .switch svg { color: var(--muted); }
 #new-count { flex: none; padding: 0 8px; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 12px; font-weight: 600; }
-.links { display: flex; flex: none; gap: 4px; }
+.links { display: flex; flex: none; gap: 4px; align-items: center; }
+.links span { margin-right: 4px; }
 .links a { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; color: var(--muted); }
 .links a:hover { background: var(--well); color: var(--text); }
 
@@ -155,6 +157,7 @@ p.notice { max-width: 640px; color: var(--muted); }
 @media (max-width: 799.98px) {
   header { gap: 4px; padding: 8px; }
   .links { gap: 0; }
+  .links span { margin: 0; }
 }
 @media (pointer: coarse) {
   .links a, .toast > button { display: grid; place-items: center; width: 44px; height: 44px; }
@@ -189,6 +192,12 @@ const header = document.querySelector('header')
 new ResizeObserver(() => {
   document.documentElement.style.setProperty('--top', header.offsetHeight + 'px')
 }).observe(header)
+
+const frame = document.querySelector('iframe')
+addEventListener('message', ({ source, data }) => {
+  if (frame && source === frame.contentWindow) header.inert = data?.viewer === true
+})
+addEventListener('click', () => header.inert && frame.contentWindow.postMessage({ close: true }, '*'))
 
 const UNITS = [['day', 86400], ['hour', 3600], ['minute', 60]]
 const relative = new Intl.RelativeTimeFormat('ja-JP', { numeric: 'auto' })
@@ -362,7 +371,7 @@ ${content}
 <h1><button type="button" class="switch" aria-controls="runs" aria-expanded="false" title="${escapeHtml(heading)}">
 <span><b>${escapeHtml(heading)}</b>${details}</span><span id="new-count" hidden></span>${ICONS.open}
 </button></h1>
-<p class="links">${links}</p>
+<p class="links">${links && `<span title="GitHub">${ICONS.github}</span>`}${links}</p>
 </header>
 <nav id="runs" aria-label="比較の一覧" hidden><ul id="run-list">${entries.map((entry) => listItem(entry, id)).join('')}</ul></nav>
 <div class="backdrop" hidden></div>

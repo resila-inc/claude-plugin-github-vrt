@@ -2724,6 +2724,8 @@ var ICONS = {
   added: icon('<path d="M8 3v10M3 8h10"/>'),
   removed: icon('<path d="M3 8h10"/>'),
   pullRequest: icon('<circle cx="4" cy="3.5" r="1.75"/><circle cx="4" cy="12.5" r="1.75"/><circle cx="12" cy="12.5" r="1.75"/><path d="M4 5.25v5.5M12 10.75V6a2.5 2.5 0 0 0-2.5-2.5H8M9.5 1.5l-2 2 2 2"/>'),
+  code: icon('<path d="m5 4.5-3.5 3.5 3.5 3.5M11 4.5l3.5 3.5-3.5 3.5M9.25 2.5l-2.5 11"/>'),
+  github: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>',
   commit: icon('<circle cx="8" cy="8" r="2.75"/><path d="M1 8h4.25M10.75 8H15"/>')
 };
 
@@ -2819,7 +2821,8 @@ header p { color: var(--muted); font-size: 13px; }
 .filter.changed svg { color: var(--changed); }
 .filter.added svg { color: var(--added); }
 .filter.removed svg { color: var(--removed); }
-.fade { width: 120px; margin: 0; accent-color: var(--accent); }
+.fade { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
+.fade input { width: 120px; margin: 0; accent-color: var(--accent); }
 
 .nav-toggle, .viewer-close {
   display: grid;
@@ -3000,14 +3003,13 @@ html:not(.ready) .zoom { cursor: default; pointer-events: none; }
   position: absolute;
   bottom: 16px;
   left: 50%;
-  display: grid;
-  padding: 12px 20px;
+  padding: 0 16px;
   border-radius: 999px;
   background: var(--bg);
   box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgb(0 0 0 / 0.24);
   transform: translateX(-50%);
 }
-#viewer-fade input { width: 200px; }
+#viewer-fade input { width: 200px; height: 40px; }
 .viewer-canvas:focus-visible { outline-offset: -2px; }
 .viewer-stage { position: relative; margin: 0 auto; background: var(--bg); outline: 1px solid var(--line); }
 .viewer-stage img { position: absolute; top: 0; left: 0; }
@@ -3024,6 +3026,8 @@ html:not(.ready) .zoom { cursor: default; pointer-events: none; }
   .viewer-bar h2 { flex-basis: calc(100% - 64px); }
   .viewer-bar .segments { order: 1; }
   #viewer { --inset: 12px; }
+  .variant .fade { gap: 4px; }
+  .variant .fade input { width: 72px; }
 }
 @media (pointer: coarse) {
   .viewer-bar button, #nav button { min-height: 44px; }
@@ -3060,6 +3064,7 @@ time { font-variant-numeric: tabular-nums; }
 .count.removed::before { background: var(--removed); }
 
 header { display: flex; flex: none; gap: 8px 24px; align-items: center; justify-content: space-between; padding: 8px 16px 8px 8px; border-bottom: 1px solid var(--line); }
+header[inert] { background: var(--bg); filter: brightness(0.4); }
 h1 { min-width: 0; }
 .switch { display: flex; gap: 12px; align-items: center; max-width: 100%; padding: 4px 8px 4px 12px; border-radius: 8px; text-align: left; }
 .switch:hover, .switch[aria-expanded="true"] { background: var(--well); }
@@ -3070,7 +3075,8 @@ h1 { min-width: 0; }
 .switch .meta > * + * { margin-left: 12px; }
 .switch svg { color: var(--muted); }
 #new-count { flex: none; padding: 0 8px; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 12px; font-weight: 600; }
-.links { display: flex; flex: none; gap: 4px; }
+.links { display: flex; flex: none; gap: 4px; align-items: center; }
+.links span { margin-right: 4px; }
 .links a { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; color: var(--muted); }
 .links a:hover { background: var(--well); color: var(--text); }
 
@@ -3123,6 +3129,7 @@ p.notice { max-width: 640px; color: var(--muted); }
 @media (max-width: 799.98px) {
   header { gap: 4px; padding: 8px; }
   .links { gap: 0; }
+  .links span { margin: 0; }
 }
 @media (pointer: coarse) {
   .links a, .toast > button { display: grid; place-items: center; width: 44px; height: 44px; }
@@ -3131,7 +3138,7 @@ p.notice { max-width: 640px; color: var(--muted); }
 
 // src/viewer.ts
 var button = (attributes, name, content) => `<button ${attributes} aria-label="${name}" title="${name}">${content}</button>`;
-var fadeSlider = (attributes = "") => `<input type="range" class="fade" min="0" max="100" value="50" aria-label="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055" title="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055" ${attributes}>`;
+var fadeSlider = (attributes = "") => `<span class="fade">\u524D<input type="range" min="0" max="100" value="50" aria-label="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055" title="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055" ${attributes}>\u5F8C</span>`;
 var VIEWER = `
 <dialog id="viewer" aria-labelledby="viewer-title">
   <div class="viewer-bar">
@@ -3192,7 +3199,10 @@ const canvas = find('viewer-canvas')
 const stage = find('viewer-stage')
 const fade = find('viewer-fade')
 const layers = [...stage.querySelectorAll('img')]
-const state = { index: 0, view: 'head', zoom: 'fit', leaving: false, pressedOutside: false }
+const state = { index: undefined, view: 'head', zoom: 'fit', opener: undefined, leaving: false, restoring: false, pressedOutside: false }
+const inLocalPage = /^\\/runs\\/[^/]+\\/report$/.test(location.pathname)
+const usesHistory = inLocalPage || window === parent
+const tellPage = (viewer) => inLocalPage && parent.postMessage({ viewer }, '*')
 
 const viewsOf = () => VIEWS_BY_STATUS[variants[state.index].dataset.status]
 
@@ -3220,7 +3230,7 @@ const setView = (view) => {
   const overlay = view === 'overlay'
   for (const image of layers) image.hidden = !LAYERS_BY_VIEW[view].includes(image.dataset.layer)
   fade.hidden = !overlay
-  layers[1].style.opacity = overlay ? fade.firstElementChild.value / 100 : 1
+  layers[1].style.opacity = overlay ? fade.querySelector('input').value / 100 : 1
   press('viewer-views', 'view', view)
 }
 
@@ -3263,6 +3273,7 @@ const move = (step) => {
 
 const open = (index, view) => {
   dialog.showModal()
+  tellPage(true)
   press('viewer-zoom', 'zoom', state.zoom)
   show(index, view)
   canvas.focus()
@@ -3274,21 +3285,34 @@ document.querySelector('main').addEventListener('click', (event) => {
   const variant = button.closest('.variant')
   const mode = variant.querySelector('[type=radio]:checked')?.value ?? 'side'
   open(variants.indexOf(variant), mode === 'side' ? button.dataset.view : mode)
-  history.pushState({ viewer: true }, '')
+  state.opener = button
+  if (usesHistory) history.pushState({ viewer: true }, '')
 })
 
-if (history.state?.viewer) history.replaceState(null, '')
+const restoreFocus = () => {
+  if (document.activeElement !== document.body) return
+  state.restoring = true
+  state.opener?.focus({ preventScroll: true })
+  state.restoring = false
+}
+
+tellPage(false)
+if (usesHistory && history.state?.viewer) history.replaceState(null, '')
 dialog.addEventListener('close', () => {
-  if (!history.state?.viewer || state.leaving) return
+  tellPage(false)
+  if (!usesHistory || !history.state?.viewer || state.leaving) return
   state.leaving = true
   history.back()
 })
 window.addEventListener('popstate', (event) => {
   const leaving = state.leaving
   state.leaving = false
-  if (leaving) return
-  if (!event.state?.viewer) return dialog.close()
-  if (!dialog.open) open(state.index, state.view)
+  if (!leaving && event.state?.viewer && !dialog.open && state.index !== undefined) return open(state.index, state.view)
+  if (!leaving && !event.state?.viewer) dialog.close()
+  if (!dialog.open) setTimeout(restoreFocus)
+})
+window.addEventListener('message', ({ source, data }) => {
+  if (inLocalPage && source === parent && data?.close === true) dialog.close()
 })
 
 dialog.addEventListener('pointerdown', ({ target }) => {
@@ -3310,7 +3334,7 @@ dialog.querySelector('.viewer-bar').addEventListener('click', (event) => {
 })
 
 document.querySelector('main').addEventListener('focusin', ({ target, relatedTarget }) => {
-  if (dialog.contains(relatedTarget) || !target.matches(':focus-visible')) return
+  if (state.restoring || dialog.contains(relatedTarget) || !target.matches(':focus-visible')) return
   if (target.getBoundingClientRect().top >= document.querySelector('header').getBoundingClientRect().bottom) return
   target.scrollIntoView({ block: 'start' })
 })

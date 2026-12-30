@@ -5,7 +5,7 @@ const button = (attributes: string, name: string, content: string) =>
 
 /** 重ねた変更後の画像の濃さを変えるつまみ。左端で変更前、右端で変更後だけが見える。 */
 export const fadeSlider = (attributes = '') =>
-  `<input type="range" class="fade" min="0" max="100" value="50" aria-label="変更後の濃さ" title="変更後の濃さ" ${attributes}>`
+  `<span class="fade">前<input type="range" min="0" max="100" value="50" aria-label="変更後の濃さ" title="変更後の濃さ" ${attributes}>後</span>`
 
 export const VIEWER = `
 <dialog id="viewer" aria-labelledby="viewer-title">
@@ -69,7 +69,10 @@ const canvas = find('viewer-canvas')
 const stage = find('viewer-stage')
 const fade = find('viewer-fade')
 const layers = [...stage.querySelectorAll('img')]
-const state = { index: 0, view: 'head', zoom: 'fit', leaving: false, pressedOutside: false }
+const state = { index: undefined, view: 'head', zoom: 'fit', opener: undefined, leaving: false, restoring: false, pressedOutside: false }
+const inLocalPage = /^\\/runs\\/[^/]+\\/report$/.test(location.pathname)
+const usesHistory = inLocalPage || window === parent
+const tellPage = (viewer) => inLocalPage && parent.postMessage({ viewer }, '*')
 
 const viewsOf = () => VIEWS_BY_STATUS[variants[state.index].dataset.status]
 
@@ -97,7 +100,7 @@ const setView = (view) => {
   const overlay = view === 'overlay'
   for (const image of layers) image.hidden = !LAYERS_BY_VIEW[view].includes(image.dataset.layer)
   fade.hidden = !overlay
-  layers[1].style.opacity = overlay ? fade.firstElementChild.value / 100 : 1
+  layers[1].style.opacity = overlay ? fade.querySelector('input').value / 100 : 1
   press('viewer-views', 'view', view)
 }
 
@@ -140,6 +143,7 @@ const move = (step) => {
 
 const open = (index, view) => {
   dialog.showModal()
+  tellPage(true)
   press('viewer-zoom', 'zoom', state.zoom)
   show(index, view)
   canvas.focus()
@@ -151,21 +155,34 @@ document.querySelector('main').addEventListener('click', (event) => {
   const variant = button.closest('.variant')
   const mode = variant.querySelector('[type=radio]:checked')?.value ?? 'side'
   open(variants.indexOf(variant), mode === 'side' ? button.dataset.view : mode)
-  history.pushState({ viewer: true }, '')
+  state.opener = button
+  if (usesHistory) history.pushState({ viewer: true }, '')
 })
 
-if (history.state?.viewer) history.replaceState(null, '')
+const restoreFocus = () => {
+  if (document.activeElement !== document.body) return
+  state.restoring = true
+  state.opener?.focus({ preventScroll: true })
+  state.restoring = false
+}
+
+tellPage(false)
+if (usesHistory && history.state?.viewer) history.replaceState(null, '')
 dialog.addEventListener('close', () => {
-  if (!history.state?.viewer || state.leaving) return
+  tellPage(false)
+  if (!usesHistory || !history.state?.viewer || state.leaving) return
   state.leaving = true
   history.back()
 })
 window.addEventListener('popstate', (event) => {
   const leaving = state.leaving
   state.leaving = false
-  if (leaving) return
-  if (!event.state?.viewer) return dialog.close()
-  if (!dialog.open) open(state.index, state.view)
+  if (!leaving && event.state?.viewer && !dialog.open && state.index !== undefined) return open(state.index, state.view)
+  if (!leaving && !event.state?.viewer) dialog.close()
+  if (!dialog.open) setTimeout(restoreFocus)
+})
+window.addEventListener('message', ({ source, data }) => {
+  if (inLocalPage && source === parent && data?.close === true) dialog.close()
 })
 
 dialog.addEventListener('pointerdown', ({ target }) => {
@@ -187,7 +204,7 @@ dialog.querySelector('.viewer-bar').addEventListener('click', (event) => {
 })
 
 document.querySelector('main').addEventListener('focusin', ({ target, relatedTarget }) => {
-  if (dialog.contains(relatedTarget) || !target.matches(':focus-visible')) return
+  if (state.restoring || dialog.contains(relatedTarget) || !target.matches(':focus-visible')) return
   if (target.getBoundingClientRect().top >= document.querySelector('header').getBoundingClientRect().bottom) return
   target.scrollIntoView({ block: 'start' })
 })

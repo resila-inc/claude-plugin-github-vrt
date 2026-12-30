@@ -650,7 +650,7 @@ source.addEventListener('open', () => {
 source.addEventListener('run', ({ data }) => enqueueRefresh(data))
 source.addEventListener('error', () => {
   connection.timer ??= setTimeout(() => {
-    notify('stopped', textElement('span', '\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u304C\u6B62\u307E\u3063\u3066\u3044\u307E\u3059\u3002\u6B21\u306E\u6BD4\u8F03\u3067\u81EA\u52D5\u3067\u3064\u306A\u304C\u308A\u76F4\u3057\u307E\u3059'))
+    notify('stopped', textElement('span', '\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u304C\u6B62\u307E\u3063\u3066\u3044\u307E\u3059\u3002\u6B21\u306E\u6BD4\u8F03\u306E\u3068\u304D\u306B\u3001\u3053\u306E\u753B\u9762\u304C\u3064\u306A\u304C\u308A\u76F4\u3059\u304B\u3001\u65B0\u3057\u3044\u753B\u9762\u304C\u958B\u304D\u307E\u3059'))
   }, 10000)
 })
 source.addEventListener('retire', () => {
@@ -789,6 +789,10 @@ var Viewer = class {
       response.on("finish", this.stop);
       return send(response, 204);
     }
+    if (route === "POST /launch-failed") {
+      this.openingUntil = 0;
+      return send(response, 204);
+    }
     if (route !== "POST /announce") return send(response, 404);
     const { id } = JSON.parse(await readBody(request));
     if (typeof id !== "string" || !RUN_ID.test(id)) return send(response, 400);
@@ -804,14 +808,14 @@ var Viewer = class {
     if (this.streams.size === 0) await this.settled;
     if (this.streams.size > 0) {
       this.streams.forEach((stream) => stream.write(runEvent(id)));
-      return { delivered: true };
+      return { state: "delivered" };
     }
     if (Date.now() < this.openingUntil) {
       this.undelivered.add(id);
-      return { delivered: true };
+      return { state: "queued" };
     }
     this.openingUntil = Date.now() + OPENING_MS;
-    return { delivered: false, url: `http://${HOSTS[0]}:${this.port}/runs/${id}` };
+    return { state: "unopened", url: `http://${HOSTS[0]}:${this.port}/runs/${id}` };
   }
   subscribe(response) {
     if (this.streams.size >= MAX_STREAMS) {
@@ -826,8 +830,10 @@ var Viewer = class {
     this.undelivered.forEach((id) => response.write(runEvent(id)));
     this.undelivered.clear();
     this.streams.add(response);
+    this.openingUntil = 0;
     response.on("close", () => {
       this.streams.delete(response);
+      if (this.streams.size === 0) this.settled = sleep(SETTLE_MS);
       this.touch();
     });
   }

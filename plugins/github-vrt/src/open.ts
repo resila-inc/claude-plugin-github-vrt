@@ -19,6 +19,9 @@ const POLL_MS = 50
 
 type Reply = { status: number; body: string }
 
+/** 知らせの結果。画面に届いたか、起動中のブラウザを待つか、呼び出し側が URL を開くか。 */
+export type Announcement = { state: 'delivered' } | { state: 'queued' } | { state: 'unopened'; url: string }
+
 const requestControl = (method: 'GET' | 'POST', path: string, payload?: object) =>
   new Promise<Reply | undefined>((done) => {
     const client = request({ socketPath: socketPath(), method, path, agent: false, timeout: 5000 }, (response) => {
@@ -129,11 +132,18 @@ export async function openRun(id: string) {
     return
   }
   const reply = await announce(id)
-  const result = JSON.parse(reply.body) as { delivered: true } | { delivered: false; url: string }
-  if (result.delivered) {
+  const result = JSON.parse(reply.body) as Announcement
+  if (result.state === 'delivered') {
     console.log('表示: 開いている一覧画面に新着を出しました')
     return
   }
-  await launchBrowser(result.url)
+  if (result.state === 'queued') {
+    console.log('表示: ほかの比較が開いている途中の一覧画面に、新着として出します')
+    return
+  }
+  await launchBrowser(result.url).catch(async (error: unknown) => {
+    await requestControl('POST', '/launch-failed')
+    throw error
+  })
   console.log('表示: ブラウザで開きました')
 }

@@ -304,7 +304,7 @@ source.addEventListener('open', () => {
 source.addEventListener('run', ({ data }) => enqueueRefresh(data))
 source.addEventListener('error', () => {
   connection.timer ??= setTimeout(() => {
-    notify('stopped', textElement('span', '一覧画面のサーバーが止まっています。次の比較で自動でつながり直します'))
+    notify('stopped', textElement('span', '一覧画面のサーバーが止まっています。次の比較のときに、この画面がつながり直すか、新しい画面が開きます'))
   }, 10000)
 })
 source.addEventListener('retire', () => {

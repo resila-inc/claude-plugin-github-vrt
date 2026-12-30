@@ -2683,11 +2683,18 @@ async function openRun(id) {
   }
   const reply = await announce(id);
   const result = JSON.parse(reply.body);
-  if (result.delivered) {
+  if (result.state === "delivered") {
     console.log("\u8868\u793A: \u958B\u3044\u3066\u3044\u308B\u4E00\u89A7\u753B\u9762\u306B\u65B0\u7740\u3092\u51FA\u3057\u307E\u3057\u305F");
     return;
   }
-  await launchBrowser(result.url);
+  if (result.state === "queued") {
+    console.log("\u8868\u793A: \u307B\u304B\u306E\u6BD4\u8F03\u304C\u958B\u3044\u3066\u3044\u308B\u9014\u4E2D\u306E\u4E00\u89A7\u753B\u9762\u306B\u3001\u65B0\u7740\u3068\u3057\u3066\u51FA\u3057\u307E\u3059");
+    return;
+  }
+  await launchBrowser(result.url).catch(async (error) => {
+    await requestControl("POST", "/launch-failed");
+    throw error;
+  });
   console.log("\u8868\u793A: \u30D6\u30E9\u30A6\u30B6\u3067\u958B\u304D\u307E\u3057\u305F");
 }
 

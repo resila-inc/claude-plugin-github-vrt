@@ -231,7 +231,9 @@ describe('--save --open', () => {
   test('画面が無いときに同時に 3 件実行しても、サーバーもタブも 1 つで、残りは新着として届く', async () => {
     const state = stateOf()
     const results = await Promise.all([first, second, elsewhere].map((repo) => compare(state, { repo })))
-    for (const result of results) assert.match(result.stdout, /^表示: /m, result.stderr)
+    const shown = results.map(({ stdout }) => stdout.match(/^表示: (.+)$/m)?.[1]).sort()
+    const queued = 'ほかの比較が開いている途中の一覧画面に、新着として出します'
+    assert.deepEqual(shown, [queued, queued, 'ブラウザで開きました'])
     assert.equal(opened(state).length, 1)
     await until(() => serversOf(state).length === 1)
     const waiting = results.map(({ id }) => id).filter((id) => !opened(state)[0].endsWith(id))
@@ -241,6 +243,43 @@ describe('--save --open', () => {
     await later.ready
     await sleep(100)
     assert.doesNotMatch(later.text, /event: run/)
+  })
+
+  test('開いた画面をすぐ閉じたら、次の比較は新しいタブで開く', async () => {
+    const state = stateOf()
+    await compare(state)
+    const stream = subscribe(await portOf(state))
+    await stream.ready
+    stream.close()
+    const result = await compare(state)
+    assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
+    assert.equal(opened(state).length, 2)
+  })
+
+  test('ブラウザの起動に失敗したら、直後のやり直しでブラウザを開く', async () => {
+    const state = stateOf()
+    const failed = await compare(state, { env: { GITHUB_VRT_BROWSER: '/usr/bin/false' } })
+    assert.match(failed.stderr, /^表示に失敗: /m)
+    const result = await compare(state)
+    assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
+    assert.equal(opened(state).length, 1)
+  })
+
+  test('画面を移る間の一瞬の切断では、新しいタブを開かず、つなぎ直した画面に出す', async () => {
+    const state = stateOf()
+    await started(state, { env: { GITHUB_VRT_SETTLE_MS: '1500' } })
+    const port = await portOf(state)
+    const before = subscribe(port)
+    await before.ready
+    await sleep(1600)
+    before.close()
+    const id = '20260101T000000000Z-00000000'
+    const announced = control(state, 'POST', '/announce', JSON.stringify({ id }))
+    await sleep(300)
+    const stream = subscribe(port)
+    await stream.ready
+    assert.deepEqual(JSON.parse((await announced).body), { state: 'delivered' })
+    await until(() => stream.text.includes(id))
   })
 
   test('サーバーが入れ替わっても、つなぎ直した画面に新着を出し、タブを開かない', async () => {
@@ -349,7 +388,7 @@ describe('サーバーの起動と終了', () => {
     const server = createServer((incoming, response) => {
       calls.push(`${incoming.method} ${incoming.url}`)
       if (incoming.url === '/status') return response.end(JSON.stringify({ version: fakeVersion, port: 1 }))
-      if (incoming.url === '/announce') return response.end(JSON.stringify({ delivered: true }))
+      if (incoming.url === '/announce') return response.end(JSON.stringify({ state: 'delivered' }))
       response.writeHead(204).end(() => server.close())
     })
     await new Promise((resolve) => server.listen(socketOf(state), resolve))

@@ -5,7 +5,7 @@ import { connect, type ListenOptions } from 'node:net'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { listRuns } from './list-runs.ts'
-import { socketPath, VERSION } from './open.ts'
+import { type Announcement, socketPath, VERSION } from './open.ts'
 import { renderPage } from './page.ts'
 import { REPORT_FILE, RUN_ID, stateDir } from './run.ts'
 
@@ -69,7 +69,7 @@ class Viewer {
   private readonly undelivered = new Set<string>()
   private readonly port: number
   private readonly stop: () => void
-  private readonly settled = sleep(SETTLE_MS)
+  private settled = sleep(SETTLE_MS)
   private openingUntil = 0
   private idle: NodeJS.Timeout | undefined
 
@@ -101,6 +101,10 @@ class Viewer {
       response.on('finish', this.stop)
       return send(response, 204)
     }
+    if (route === 'POST /launch-failed') {
+      this.openingUntil = 0
+      return send(response, 204)
+    }
     if (route !== 'POST /announce') return send(response, 404)
     const { id } = JSON.parse(await readBody(request)) as { id?: unknown }
     if (typeof id !== 'string' || !RUN_ID.test(id)) return send(response, 400)
@@ -114,18 +118,18 @@ class Viewer {
     return site === undefined || site === 'same-origin' || site === 'none' || headers['sec-fetch-dest'] === 'document'
   }
 
-  private async announce(id: string) {
+  private async announce(id: string): Promise<Announcement> {
     if (this.streams.size === 0) await this.settled
     if (this.streams.size > 0) {
       this.streams.forEach((stream) => stream.write(runEvent(id)))
-      return { delivered: true }
+      return { state: 'delivered' }
     }
     if (Date.now() < this.openingUntil) {
       this.undelivered.add(id)
-      return { delivered: true }
+      return { state: 'queued' }
     }
     this.openingUntil = Date.now() + OPENING_MS
-    return { delivered: false, url: `http://${HOSTS[0]}:${this.port}/runs/${id}` }
+    return { state: 'unopened', url: `http://${HOSTS[0]}:${this.port}/runs/${id}` }
   }
 
   private subscribe(response: ServerResponse) {
@@ -139,8 +143,10 @@ class Viewer {
     this.undelivered.forEach((id) => response.write(runEvent(id)))
     this.undelivered.clear()
     this.streams.add(response)
+    this.openingUntil = 0
     response.on('close', () => {
       this.streams.delete(response)
+      if (this.streams.size === 0) this.settled = sleep(SETTLE_MS)
       this.touch()
     })
   }

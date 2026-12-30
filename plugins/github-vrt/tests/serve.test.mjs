@@ -116,7 +116,7 @@ const statusOf = async (state) => {
   }
 }
 
-const hostOf = (port) => `github-vrt.localhost:${port}`
+const hostOf = (port) => `claude-vrt.localhost:${port}`
 const get = (port, url, { host = hostOf(port), method = 'GET', headers = {} } = {}) =>
   http({ host: '127.0.0.1', port, path: url, method, headers: { Host: host, ...headers } })
 
@@ -192,7 +192,7 @@ describe('--save --open', () => {
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /^表示: ブラウザで開きました$/m)
     const port = await portOf(state)
-    assert.deepEqual(opened(state), [`http://github-vrt.localhost:${port}/runs/${result.id}`])
+    assert.deepEqual(opened(state), [`http://claude-vrt.localhost:${port}/runs/${result.id}`])
 
     const page = await get(port, `/runs/${result.id}`)
     assert.equal(page.status, 200)
@@ -279,7 +279,7 @@ describe('読み取りの保護', () => {
     const port = await portOf(state)
     const denied = []
     for (const target of ['/', `/runs/${result.id}`, `/runs/${result.id}/report`, '/events']) {
-      for (const host of [`evil.example:${port}`, 'evil.example', `github-vrt.localhost:${port + 1}`]) {
+      for (const host of [`evil.example:${port}`, 'evil.example', `claude-vrt.localhost:${port + 1}`]) {
         denied.push(await get(port, target, { host }))
       }
       for (const site of ['cross-site', 'same-site']) {

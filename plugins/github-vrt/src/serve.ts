@@ -18,7 +18,7 @@ const SETTLE_MS = Number(process.env.GITHUB_VRT_SETTLE_MS) || 2 * RECONNECT_MS
 const HEARTBEAT_MS = 25 * 1000
 const MAX_STREAMS = 4
 const IDLE_MS = Number(process.env.GITHUB_VRT_IDLE_MS) || 30 * 60 * 1000
-const HOSTS = ['github-vrt.localhost', 'localhost', '127.0.0.1', '[::1]']
+const HOSTS = ['claude-vrt.localhost', 'localhost', '127.0.0.1', '[::1]']
 
 const COMMON_HEADERS = {
   'Cache-Control': 'no-store',

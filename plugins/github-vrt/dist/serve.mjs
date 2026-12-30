@@ -720,7 +720,7 @@ var SETTLE_MS = Number(process.env.GITHUB_VRT_SETTLE_MS) || 2 * RECONNECT_MS;
 var HEARTBEAT_MS = 25 * 1e3;
 var MAX_STREAMS = 4;
 var IDLE_MS = Number(process.env.GITHUB_VRT_IDLE_MS) || 30 * 60 * 1e3;
-var HOSTS = ["github-vrt.localhost", "localhost", "127.0.0.1", "[::1]"];
+var HOSTS = ["claude-vrt.localhost", "localhost", "127.0.0.1", "[::1]"];
 var COMMON_HEADERS = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",

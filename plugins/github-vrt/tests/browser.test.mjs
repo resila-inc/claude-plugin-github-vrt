@@ -168,7 +168,7 @@ describe('GitHub と同じ制約で開いたレポート', () => {
       [0, 1].map((index) => variant.locator('figure').nth(index).boundingBox()),
     )
     assert.deepEqual([before.x, before.y], [after.x, after.y])
-    await variant.locator('.fade input').fill('80')
+    await variant.locator('.fade').fill('80')
     assert.equal(await variant.locator('figure').nth(1).evaluate((node) => getComputedStyle(node).opacity), '0.8')
     await page.close()
   })
@@ -199,9 +199,9 @@ describe('GitHub と同じ制約で開いたレポート', () => {
     const view = frame.locator('#viewer-views button[aria-pressed=true]')
     const title = frame.locator('#viewer-title')
     const first = await title.innerText()
-    assert.equal(await view.innerText(), '変更前')
+    assert.equal(await view.getAttribute('data-view'), 'base')
     await page.keyboard.press('Space')
-    assert.equal(await view.innerText(), '変更後')
+    assert.equal(await view.getAttribute('data-view'), 'head')
     await frame.locator('#viewer-views [data-view=overlay]').click()
     assert.equal(await frame.locator('#viewer-stage img:visible').count(), 2)
     assert.equal(await frame.locator('#viewer-fade').isVisible(), true)
@@ -212,6 +212,50 @@ describe('GitHub と同じ制約で開いたレポート', () => {
     await page.keyboard.press('Escape')
     assert.equal(await frame.locator('#viewer').isVisible(), false)
     assert.deepEqual(errors, [])
+    await page.close()
+  })
+
+  it('拡大表示は、どの閉じ方でも履歴を元に戻し、「戻る」はそれだけを閉じる', async () => {
+    const context = await shared.browser.newContext({ viewport: { width: 1200, height: 800 } })
+    const page = await context.newPage()
+    page.setDefaultTimeout(5000)
+    await page.goto(`file://${extraReport}`)
+    await page.goto(`file://${report}`)
+    const viewer = page.locator('#viewer')
+    const zoom = page.locator('.zoom').first()
+    const isViewing = () => page.evaluate(() => history.state?.viewer ?? false)
+    const closers = {
+      戻る: () => page.goBack(),
+      閉じるボタン: () => page.getByRole('button', { name: '閉じる（Esc）' }).click(),
+      Esc: () => page.keyboard.press('Escape'),
+      外側: () => page.mouse.click(10, 400),
+    }
+    for (const [name, close] of Object.entries(closers)) {
+      await zoom.click()
+      assert.deepEqual([await viewer.isVisible(), await isViewing()], [true, true], name)
+      await close()
+      await page.waitForFunction(() => !history.state?.viewer)
+      assert.equal(await viewer.isVisible(), false, name)
+      assert.equal(page.url(), `file://${report}`, name)
+    }
+    await page.goForward()
+    await viewer.waitFor()
+    await page.goBack()
+    await viewer.waitFor({ state: 'hidden' })
+    await page.goBack()
+    assert.equal(page.url(), `file://${extraReport}`)
+    await context.close()
+  })
+
+  it('画像の上で押して外側で離しても、拡大表示を閉じない', async () => {
+    const { page, frame } = await openLikeGitHub(shared.browser)
+    await frame.locator('.zoom').first().click()
+    const box = await frame.locator('#viewer').boundingBox()
+    await page.mouse.move(box.x + 100, box.y + 300)
+    await page.mouse.down()
+    await page.mouse.move(box.x - 10, box.y + 300)
+    await page.mouse.up()
+    assert.equal(await frame.locator('#viewer').isVisible(), true)
     await page.close()
   })
 
@@ -241,7 +285,7 @@ describe('GitHub と同じ制約で開いたレポート', () => {
     await page.close()
   })
 
-  it('「次へ」をキーボードで最後まで押しても、← で前の画像へ戻れる', async () => {
+  it('「次の画像」をキーボードで最後まで押しても、← で前の画像へ戻れる', async () => {
     const { page, frame } = await openLikeGitHub(shared.browser)
     await frame.locator('.zoom').first().click()
     const next = frame.locator('#viewer-next')
@@ -520,6 +564,23 @@ describe('ローカルの一覧画面', () => {
     assert.equal(await frame.locator('.diff:visible').count(), 1)
     const size = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])
     assert.deepEqual(size, [1440, 900])
+    assert.deepEqual(problems, [])
+    await context.close()
+  })
+
+  it('枠の中の拡大表示は「戻る」で閉じ、一覧画面はそのまま残る', async () => {
+    const { context, page, problems } = await openViewer(1440)
+    const viewer = page.frameLocator('iframe').locator('#viewer')
+    await page.frameLocator('iframe').locator('html.ready').waitFor()
+    for (const close of [() => page.evaluate(() => history.back()), () => page.keyboard.press('Escape')]) {
+      await page.frameLocator('iframe').locator('.zoom').first().click()
+      assert.equal(await viewer.isVisible(), true)
+      await close()
+      await viewer.waitFor({ state: 'hidden' })
+      await page.waitForTimeout(200)
+      assert.equal(page.url(), shared.url)
+      assert.equal(await page.frameLocator('iframe').locator('.zoom').first().isVisible(), true)
+    }
     assert.deepEqual(problems, [])
     await context.close()
   })

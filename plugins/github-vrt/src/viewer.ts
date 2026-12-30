@@ -1,27 +1,32 @@
+import { ICONS } from './icons.ts'
+
+const button = (attributes: string, name: string, content: string) =>
+  `<button ${attributes} aria-label="${name}" title="${name}">${content}</button>`
+
+/** 重ねた変更後の画像の濃さを変えるつまみ。左端で変更前、右端で変更後だけが見える。 */
+export const fadeSlider = (attributes = '') =>
+  `<input type="range" class="fade" min="0" max="100" value="50" aria-label="変更後の濃さ" title="変更後の濃さ" ${attributes}>`
+
 export const VIEWER = `
 <dialog id="viewer" aria-labelledby="viewer-title">
   <div class="viewer-bar">
     <h2 id="viewer-title"></h2>
-    <div class="segments" id="viewer-views" role="group" aria-label="表示">
-      <button data-view="base">変更前</button>
-      <button data-view="head">変更後</button>
-      <button data-view="diff">差分のみ</button>
-      <button data-view="overlay">重ねる</button>
+    <div class="segments icons" id="viewer-views" role="group" aria-label="表示">
+      ${button('data-view="base"', '変更前（Space で切り替え）', ICONS.before)}
+      ${button('data-view="head"', '変更後（Space で切り替え）', ICONS.after)}
+      ${button('data-view="diff"', '差分のみ', ICONS.diff)}
+      ${button('data-view="overlay"', '重ねる', ICONS.overlay)}
     </div>
-    <div class="segments" id="viewer-zoom" role="group" aria-label="倍率">
-      <button data-zoom="fit">幅に合わせる</button>
-      <button data-zoom="1">100%</button>
-      <button data-zoom="2">200%</button>
+    <div class="segments icons" id="viewer-zoom" role="group" aria-label="倍率">
+      ${button('data-zoom="fit"', '幅に合わせる', ICONS.fit)}
+      ${button('data-zoom="1"', '100%', '1×')}
+      ${button('data-zoom="2"', '200%', '2×')}
     </div>
-    <div class="viewer-move">
-      <button id="viewer-previous">前へ</button>
-      <button id="viewer-next">次へ</button>
+    <div class="segments icons">
+      ${button('id="viewer-previous"', '前の画像（←）', ICONS.previous)}
+      ${button('id="viewer-next"', '次の画像（→）', ICONS.next)}
     </div>
-    <button class="viewer-close" id="viewer-close">閉じる</button>
-    <div class="viewer-foot">
-      <p class="viewer-hint">Space で変更前と変更後を切り替え、← → で前後の画像へ</p>
-      <label class="fade" id="viewer-fade">変更前<input type="range" min="0" max="100" value="50" aria-label="変更後の濃さ">変更後</label>
-    </div>
+    ${button('class="viewer-close" id="viewer-close"', '閉じる（Esc）', ICONS.close)}
   </div>
   <div class="viewer-canvas" id="viewer-canvas" tabindex="0" role="region" aria-label="画像">
     <div class="viewer-stage" id="viewer-stage">
@@ -30,6 +35,7 @@ export const VIEWER = `
       <img data-layer="diff" alt="">
     </div>
   </div>
+  <div id="viewer-fade">${fadeSlider()}</div>
 </dialog>
 `
 
@@ -63,7 +69,7 @@ const canvas = find('viewer-canvas')
 const stage = find('viewer-stage')
 const fade = find('viewer-fade')
 const layers = [...stage.querySelectorAll('img')]
-const state = { index: 0, view: 'head', zoom: 'fit' }
+const state = { index: 0, view: 'head', zoom: 'fit', leaving: false, pressedOutside: false }
 
 const viewsOf = () => VIEWS_BY_STATUS[variants[state.index].dataset.status]
 
@@ -90,8 +96,8 @@ const setView = (view) => {
   state.view = view
   const overlay = view === 'overlay'
   for (const image of layers) image.hidden = !LAYERS_BY_VIEW[view].includes(image.dataset.layer)
-  fade.style.visibility = overlay ? '' : 'hidden'
-  layers[1].style.opacity = overlay ? fade.querySelector('input').value / 100 : 1
+  fade.hidden = !overlay
+  layers[1].style.opacity = overlay ? fade.firstElementChild.value / 100 : 1
   press('viewer-views', 'view', view)
 }
 
@@ -132,15 +138,41 @@ const move = (step) => {
   if (next >= 0) show(next, state.view)
 }
 
+const open = (index, view) => {
+  dialog.showModal()
+  press('viewer-zoom', 'zoom', state.zoom)
+  show(index, view)
+  canvas.focus()
+}
+
 document.querySelector('main').addEventListener('click', (event) => {
   const button = event.target.closest('.zoom')
   if (!button) return
-  dialog.showModal()
-  press('viewer-zoom', 'zoom', state.zoom)
   const variant = button.closest('.variant')
   const mode = variant.querySelector('[type=radio]:checked')?.value ?? 'side'
-  show(variants.indexOf(variant), mode === 'side' ? button.dataset.view : mode)
-  canvas.focus()
+  open(variants.indexOf(variant), mode === 'side' ? button.dataset.view : mode)
+  history.pushState({ viewer: true }, '')
+})
+
+if (history.state?.viewer) history.replaceState(null, '')
+dialog.addEventListener('close', () => {
+  if (!history.state?.viewer || state.leaving) return
+  state.leaving = true
+  history.back()
+})
+window.addEventListener('popstate', (event) => {
+  const leaving = state.leaving
+  state.leaving = false
+  if (leaving) return
+  if (!event.state?.viewer) return dialog.close()
+  if (!dialog.open) open(state.index, state.view)
+})
+
+dialog.addEventListener('pointerdown', ({ target }) => {
+  state.pressedOutside = target === dialog
+})
+dialog.addEventListener('click', ({ target }) => {
+  if (target === dialog && state.pressedOutside) dialog.close()
 })
 
 dialog.querySelector('.viewer-bar').addEventListener('click', (event) => {

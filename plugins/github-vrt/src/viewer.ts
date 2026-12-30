@@ -211,6 +211,10 @@ document.querySelector('main').addEventListener('focusin', ({ target, relatedTar
   target.scrollIntoView({ block: 'start' })
 })
 
+window.addEventListener('focus', () => {
+  if (dialog.open && document.activeElement === document.body) canvas.focus({ preventScroll: true })
+})
+
 fade.addEventListener('input', () => setView('overlay'))
 
 dialog.addEventListener('keydown', (event) => {

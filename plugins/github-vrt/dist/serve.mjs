@@ -572,7 +572,10 @@ const setOpen = (open) => {
   if (open) list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
 }
 toggle.addEventListener('click', () => setOpen(nav.hidden))
-backdrop.addEventListener('click', () => setOpen(false))
+backdrop.addEventListener('click', () => {
+  setOpen(false)
+  if (header.inert) frame.focus()
+})
 const header = document.querySelector('header')
 const frame = document.querySelector('iframe')
 const closeViewer = () => frame.contentWindow.postMessage({ close: true }, '*')

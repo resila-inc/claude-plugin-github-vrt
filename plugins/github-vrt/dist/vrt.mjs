@@ -2125,8 +2125,8 @@ var require_png = __commonJS({
 
 // src/main.ts
 import { existsSync } from "node:fs";
-import { mkdir as mkdir2, readdir as readdir2, rm, writeFile as writeFile2 } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { mkdir as mkdir3, readdir as readdir3, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
+import { basename as basename2, dirname as dirname2, resolve as resolve3 } from "node:path";
 import { parseArgs } from "node:util";
 
 // src/comment.ts
@@ -2370,6 +2370,7 @@ async function compareOne(input) {
         width: image.width,
         height: image.height,
         sizeChanged: false,
+        diffRegions: [],
         [inCurrent ? "currentSize" : "baselineSize"]: sizeOf(image)
       }
     };
@@ -2403,6 +2404,7 @@ async function compareOne(input) {
       width,
       height,
       sizeChanged,
+      diffRegions: changed ? regionStartsOf(diff) : [],
       baselineSize: sizeOf(baseline),
       currentSize: sizeOf(current)
     },
@@ -2416,6 +2418,13 @@ async function listPngKeys(dir) {
     throw new Error(`\u6BD4\u8F03\u3067\u304D\u306A\u3044\u7F6E\u304D\u65B9\u306E\u753B\u50CF\u304C\u3042\u308A\u307E\u3059\uFF08\u76F4\u4E0B\u306E .png \u3060\u3051\u3092\u6BD4\u3079\u308B\uFF09: ${join(dir, unsupported[0])} \u306A\u3069 ${unsupported.length} \u4EF6`);
   }
   return new Set(images.map((name) => name.slice(0, -4)));
+}
+var REGION_GAP = 40;
+function regionStartsOf({ data, width, height }) {
+  const rows = Array.from({ length: height }, (_, y) => y).filter(
+    (y) => data.subarray(y * width * 4, (y + 1) * width * 4).some((value, i) => i % 4 === 3 && value > 0)
+  );
+  return rows.filter((y, i) => i === 0 || y - rows[i - 1] > REGION_GAP);
 }
 var sizeOf = ({ width, height }) => ({ width, height });
 async function readPng(path) {
@@ -2541,9 +2550,551 @@ async function writeComment(input) {
 `);
 }
 
+// src/open.ts
+import { spawn } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { request } from "node:http";
+import { join as join4, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+// .claude-plugin/plugin.json
+var plugin_default = {
+  name: "github-vrt",
+  description: "PR \u306E\u5909\u66F4\u524D\u5F8C\u306E\u753B\u9762\u3092\u6BD4\u3079\u3001\u5DEE\u5206\u306E\u3042\u308B\u753B\u9762\u3060\u3051\u3092 GitHub PR Artifacts \u3068 PR \u30B3\u30E1\u30F3\u30C8\u306B\u8F09\u305B\u308B\u3002Claude \u306F\u753B\u50CF\u3092\u958B\u304B\u305A\u3001\u8981\u7D04\u3060\u3051\u3092\u8AAD\u3080\u3002",
+  version: "0.3.0",
+  license: "MIT",
+  keywords: [
+    "vrt",
+    "visual-regression",
+    "screenshot",
+    "pull-request"
+  ]
+};
+
+// src/run.ts
+import { homedir } from "node:os";
+import { join as join3 } from "node:path";
+var RUN_ID = /^\d{8}T\d{9}Z-[0-9a-f]{8}$/;
+var RUN_FILE = "run.json";
+var REPORT_FILE = "report.html";
+var stateDir = (env = process.env) => env.GITHUB_VRT_STATE_DIR || join3(env.XDG_STATE_HOME || join3(homedir(), ".local", "state"), "github-vrt");
+var runsDir = (env = process.env) => join3(stateDir(env), "runs");
+
+// src/open.ts
+var VERSION = plugin_default.version;
+var socketPath = () => join4(resolve(stateDir()), "server.sock");
+var SOCKET_PATH_LIMIT = 103;
+var WAIT_MS = 5e3;
+var POLL_MS = 50;
+var requestControl = (method, path, payload) => new Promise((done) => {
+  const client = request({ socketPath: socketPath(), method, path, agent: false, timeout: 5e3 }, (response) => {
+    const chunks = [];
+    response.on("data", (chunk) => chunks.push(chunk));
+    response.on("end", () => done({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString() }));
+    response.on("error", () => done(void 0));
+  });
+  client.on("timeout", () => client.destroy());
+  client.on("error", () => done(void 0));
+  client.on("close", () => done(void 0));
+  client.end(payload && JSON.stringify(payload));
+});
+var serverStatus = async () => {
+  const reply = await requestControl("GET", "/status");
+  return reply?.status === 200 ? JSON.parse(reply.body) : void 0;
+};
+var isOlder = (version, than) => {
+  const [left, right] = [version, than].map((value) => value.split(".").map(Number));
+  const index = right.findIndex((part, at) => part !== (left[at] ?? 0));
+  return index >= 0 && (left[index] ?? 0) < right[index];
+};
+var waitUntil = async (isDone, deadline = Date.now() + WAIT_MS) => {
+  if (await isDone()) return true;
+  if (Date.now() > deadline) return false;
+  await sleep(POLL_MS);
+  return waitUntil(isDone, deadline);
+};
+var SERVER_ENV = ["PATH", "HOME", "TZ", "LANG", "GITHUB_VRT_IDLE_MS", "GITHUB_VRT_SETTLE_MS"];
+var serverEnv = () => Object.fromEntries(SERVER_ENV.map((name) => [name, process.env[name]]));
+var startServer = () => {
+  const root = resolve(stateDir());
+  mkdirSync(root, { recursive: true, mode: 448 });
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./serve.mjs", import.meta.url))], {
+    cwd: root,
+    env: { ...serverEnv(), GITHUB_VRT_STATE_DIR: root },
+    detached: true,
+    stdio: "ignore"
+  });
+  child.on("error", () => {
+  });
+  child.unref();
+};
+var ensureServer = async () => {
+  if (Buffer.byteLength(socketPath()) > SOCKET_PATH_LIMIT) {
+    throw new Error(`\u4FDD\u5B58\u5148\u306E\u30D1\u30B9\u304C\u9577\u3059\u304E\u307E\u3059\uFF08${socketPath()}\uFF09\u3002GITHUB_VRT_STATE_DIR \u3092\u77ED\u3044\u30D1\u30B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044`);
+  }
+  const running = await serverStatus();
+  if (running && !isOlder(running.version, VERSION)) return;
+  if (running) {
+    await requestControl("POST", "/shutdown");
+    const isReplaced = async () => {
+      const status = await serverStatus();
+      return !status || !isOlder(status.version, VERSION);
+    };
+    if (!await waitUntil(isReplaced)) {
+      throw new Error("\u4E00\u89A7\u753B\u9762\u306E\u53E4\u3044\u30B5\u30FC\u30D0\u30FC\u304C\u7D42\u4E86\u3057\u307E\u305B\u3093\u3002\u5C11\u3057\u5F85\u3063\u3066\u3001\u3082\u3046\u4E00\u5EA6\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044");
+    }
+  }
+  startServer();
+  if (!await waitUntil(async () => Boolean(await serverStatus()))) {
+    throw new Error("\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093\u3002\u30DD\u30FC\u30C8 47831\u301C47835 \u304C\u7A7A\u3044\u3066\u3044\u308B\u304B\u78BA\u304B\u3081\u3066\u304F\u3060\u3055\u3044");
+  }
+};
+var launchBrowser = (url) => new Promise((done, reject) => {
+  const command = process.env.GITHUB_VRT_BROWSER || (process.platform === "darwin" ? "open" : "xdg-open");
+  const child = spawn(command, [url], { detached: true, stdio: "ignore" });
+  const timer = setTimeout(() => {
+    child.unref();
+    done();
+  }, WAIT_MS);
+  child.on("error", (cause) => {
+    clearTimeout(timer);
+    const message = `\u30D6\u30E9\u30A6\u30B6\u3092\u958B\u304F\u30B3\u30DE\u30F3\u30C9\uFF08${command}\uFF09\u3092\u5B9F\u884C\u3067\u304D\u307E\u305B\u3093\u3002GITHUB_VRT_BROWSER \u306B\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044`;
+    reject(new Error(message, { cause }));
+  });
+  child.on("exit", (code) => {
+    clearTimeout(timer);
+    if (code === 0) return done();
+    reject(new Error(`\u30D6\u30E9\u30A6\u30B6\u3092\u958B\u304F\u30B3\u30DE\u30F3\u30C9\uFF08${command}\uFF09\u304C\u5931\u6557\u3057\u307E\u3057\u305F\uFF08\u7D42\u4E86\u30B3\u30FC\u30C9 ${code}\uFF09`));
+  });
+});
+var announce = async (id, retries = 4) => {
+  await ensureServer();
+  const reply = await requestControl("POST", "/announce", { id });
+  if (reply?.status === 200) return reply;
+  if (reply && reply.status !== 503 || retries === 0) throw new Error("\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u304C\u5FDC\u7B54\u3057\u307E\u305B\u3093\u3002\u3082\u3046\u4E00\u5EA6\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044");
+  return announce(id, retries - 1);
+};
+async function openRun(id) {
+  const { CI, SSH_CONNECTION, GITHUB_VRT_BROWSER } = process.env;
+  if (!GITHUB_VRT_BROWSER && (CI || SSH_CONNECTION)) {
+    console.log("\u8868\u793A: \u7701\u7565\u3057\u307E\u3057\u305F\uFF08\u74B0\u5883\u5909\u6570 CI \u304B SSH_CONNECTION \u304C\u3042\u308B\u305F\u3081\uFF09");
+    return;
+  }
+  const reply = await announce(id);
+  const result = JSON.parse(reply.body);
+  if (result.state === "delivered") {
+    console.log("\u8868\u793A: \u958B\u3044\u3066\u3044\u308B\u4E00\u89A7\u753B\u9762\u306B\u65B0\u7740\u3092\u51FA\u3057\u307E\u3057\u305F");
+    return;
+  }
+  if (result.state === "queued") {
+    console.log("\u8868\u793A: \u307B\u304B\u306E\u6BD4\u8F03\u304C\u958B\u3044\u3066\u3044\u308B\u9014\u4E2D\u306E\u4E00\u89A7\u753B\u9762\u306B\u3001\u65B0\u7740\u3068\u3057\u3066\u51FA\u3057\u307E\u3059");
+    return;
+  }
+  await launchBrowser(result.url).catch(async (error) => {
+    await requestControl("POST", "/launch-failed");
+    throw error;
+  });
+  console.log("\u8868\u793A: \u30D6\u30E9\u30A6\u30B6\u3067\u958B\u304D\u307E\u3057\u305F");
+}
+
 // src/report.ts
 import { readFile as readFile2 } from "node:fs/promises";
-import { join as join3 } from "node:path";
+import { join as join5 } from "node:path";
+
+// src/style.ts
+var THEME = `
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --well: #f1f2f4;
+  --line: #dfe2e6;
+  --text: #1c1f23;
+  --muted: #5f6670;
+  --accent: #0b62d6;
+  --header: 78px;
+  --changed: #db2777;
+  --added: #1a7f37;
+  --removed: #c5303a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1216;
+    --well: #1a1e24;
+    --line: #2f353d;
+    --text: #e8eaed;
+    --muted: #9aa2ad;
+    --accent: #6cabff;
+    --changed: #f472b6;
+    --added: #56c271;
+    --removed: #ff8a80;
+  }
+}
+`;
+var STYLE = `${THEME}html { scroll-padding-top: calc(var(--header) + 16px); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.6 ui-sans-serif, system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, h2, p, figure { margin: 0; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 12px 32px 12px 20px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+header * { scroll-margin-top: calc(-16px - var(--header)); }
+header h1 { font-size: 16px; line-height: 1.5; }
+header h1:target { display: none; }
+header p { color: var(--muted); font-size: 13px; }
+.title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.viewer-close, .viewer-move button {
+  padding: 5px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.viewer-close:hover, .viewer-move button:hover { background: var(--well); }
+
+.summary { display: flex; flex-wrap: wrap; gap: 6px 24px; align-items: center; justify-content: space-between; }
+.segments {
+  display: flex;
+  flex: none;
+  padding: 2px;
+  background: var(--well);
+  border-radius: 8px;
+}
+.segments label { position: relative; cursor: pointer; }
+.segments input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
+.segments span, .segments button {
+  display: block;
+  padding: 3px 12px;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.segments small { font-size: 12px; font-variant-numeric: tabular-nums; }
+.segments label:hover span, .segments button:hover { color: var(--text); }
+.segments :checked + span, .segments button[aria-pressed="true"] {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+}
+.segments :focus-visible + span { outline: 2px solid var(--accent); }
+.segments label:has(:disabled) { cursor: default; opacity: 0.45; }
+.segments.icons { background: none; }
+.segments.icons span { display: grid; place-items: center; width: 34px; height: 28px; padding: 0; }
+.fade { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
+.fade input { width: 120px; accent-color: var(--accent); }
+
+.nav-toggle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.nav-toggle:hover, .nav-toggle[aria-expanded="true"] { background: var(--well); color: var(--text); }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr); }
+#nav { padding: 16px 12px; }
+@media (min-width: 900px) {
+  body:not(.nav-toggled) .layout { grid-template-columns: 248px minmax(0, 1fr); }
+  .nav-toggled #nav { display: none; }
+  #nav {
+    position: sticky;
+    top: var(--header);
+    align-self: start;
+    height: calc(100dvh - var(--header));
+    overflow: auto;
+    border-right: 1px solid var(--line);
+  }
+}
+@media (max-width: 899.98px) {
+  body:not(.nav-toggled) #nav { display: none; }
+  #nav {
+    position: fixed;
+    z-index: 1;
+    top: var(--header);
+    left: 0;
+    width: min(300px, 85vw);
+    max-height: calc(100dvh - var(--header));
+    overflow: auto;
+    background: var(--bg);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.24);
+  }
+}
+#nav ul { margin: 0; padding: 0; list-style: none; }
+#nav p { padding: 6px 8px 2px; font-weight: 600; overflow-wrap: anywhere; }
+#nav li + li:has(p) { margin-top: 8px; }
+#nav li li b { font-weight: 400; }
+#nav button {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  padding: 4px 8px;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  text-align: left;
+}
+#nav button:hover { background: var(--well); }
+#nav button[aria-current] { background: var(--well); box-shadow: inset 3px 0 0 var(--accent); }
+#nav i {
+  display: grid;
+  flex: none;
+  place-items: start center;
+  width: 56px;
+  max-height: 42px;
+  overflow: hidden;
+  background: var(--well);
+  border-radius: 3px;
+  outline: 1px solid var(--line);
+}
+#nav i img { display: block; }
+#nav .flat i { display: none; }
+.nav-text { display: flex; flex: 1; gap: 0 8px; align-items: baseline; justify-content: space-between; min-width: 0; }
+#nav b { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+#nav b + span { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#nav b + .added { color: var(--added); }
+#nav b + .removed { color: var(--removed); }
+
+body:has([name="filter"][value="changed"]:checked) :is(.variant, #nav li[data-status]):not([data-status="changed"]),
+body:has([name="filter"][value="added"]:checked) :is(.variant, #nav li[data-status]):not([data-status="added"]),
+body:has([name="filter"][value="removed"]:checked) :is(.variant, #nav li[data-status]):not([data-status="removed"]),
+body:has([name="filter"][value="changed"]:checked) :is(.screen, #nav li):not(:has([data-status="changed"]), [data-status]),
+body:has([name="filter"][value="added"]:checked) :is(.screen, #nav li):not(:has([data-status="added"]), [data-status]),
+body:has([name="filter"][value="removed"]:checked) :is(.screen, #nav li):not(:has([data-status="removed"]), [data-status]) {
+  display: none;
+}
+
+main { min-height: calc(100dvh - var(--header)); padding: 0 32px 64px; background: var(--well); }
+.screen { padding: 32px 0; }
+.screen + .screen { border-top: 1px solid var(--line); }
+.screen h2 { font-size: 20px; line-height: 1.3; overflow-wrap: anywhere; }
+.variant { margin-top: 16px; outline: none; }
+.variant + .variant { margin-top: 32px; }
+.variant-bar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; min-height: 32px; margin-bottom: 8px; }
+.variant-name { display: flex; flex: 1; flex-wrap: wrap; gap: 0 12px; }
+.variant:not(:has([value="overlay"]:checked)) .fade { display: none; }
+.variant-name b:empty { display: none; }
+.variant-name span { color: var(--muted); }
+.pictures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, var(--picture)));
+  gap: 24px;
+  align-items: start;
+}
+@media (min-width: 721px) {
+  .flat .pictures { grid-template-columns: minmax(0, calc(var(--picture) + 64px)); gap: 8px; }
+  .flat figure { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px; align-items: center; }
+  .flat figcaption { margin: 0; }
+}
+@media (max-width: 720px) {
+  .flat .pictures { grid-template-columns: minmax(0, 1fr); }
+}
+figcaption { margin-bottom: 4px; color: var(--muted); font-size: 12px; }
+.zoom {
+  display: grid;
+  width: 100%;
+  padding: 0;
+  background: var(--bg);
+  border: 0;
+  border-radius: 4px;
+  outline: 1px solid var(--line);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.zoom:hover { outline-color: var(--muted); }
+.zoom:focus-visible { outline: 2px solid var(--accent); }
+.zoom img { grid-area: 1 / 1; display: block; width: 100%; }
+html:not(.ready) .zoom { cursor: default; pointer-events: none; }
+.diff { visibility: hidden; opacity: 0.4; }
+.variant:has([value="diff"]:checked) .diff { visibility: visible; }
+.variant:has([value="diff"]:checked) .pictures, .variant:has([value="overlay"]:checked) .pictures {
+  grid-template-columns: minmax(0, var(--picture));
+}
+.variant:has([value="diff"]:checked) figure:first-child,
+.variant:has([value="diff"]:checked) figcaption,
+.variant:has([value="overlay"]:checked) figcaption { display: none; }
+.variant:has([value="diff"]:checked) figure, .variant:has([value="overlay"]:checked) figure { display: block; }
+.variant:has([value="overlay"]:checked) figure { grid-area: 1 / 1; }
+.variant:has([value="overlay"]:checked) figure:last-child { opacity: var(--fade, 0.5); }
+
+.unchanged { padding: 32px 0; border-top: 1px solid var(--line); color: var(--muted); }
+.unchanged summary { cursor: pointer; }
+.unchanged ul { margin: 12px 0 0; padding: 0; list-style: none; columns: 240px; }
+.unchanged li { padding: 3px 0; break-inside: avoid; overflow-wrap: anywhere; }
+.unchanged li span { margin-left: 8px; font-size: 12px; }
+
+#viewer {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--well);
+  color: var(--text);
+}
+#viewer[open] { display: flex; flex-direction: column; }
+.viewer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  align-items: center;
+  padding: 10px 16px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.viewer-bar h2 { flex: 1; min-width: 160px; font-size: 15px; overflow-wrap: anywhere; }
+.viewer-bar h2 span { margin-left: 8px; color: var(--muted); font-weight: 400; }
+.viewer-move { display: flex; gap: 4px; }
+.viewer-move button:disabled { color: var(--muted); opacity: 0.5; cursor: default; }
+.viewer-canvas { flex: 1; overflow: auto; padding: 24px; }
+.viewer-canvas:focus-visible { outline-offset: -2px; }
+.viewer-stage { position: relative; margin: 0 auto; background: var(--bg); outline: 1px solid var(--line); }
+.viewer-stage img { position: absolute; top: 0; left: 0; }
+.viewer-stage img[data-layer="diff"] { opacity: 0.4; }
+.viewer-foot { display: flex; gap: 8px 20px; align-items: center; justify-content: flex-end; width: 100%; }
+.viewer-hint { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; }
+
+@media (max-width: 720px) {
+  header { align-items: start; gap: 12px; padding: 12px 16px; }
+  .segments span { padding: 3px 9px; }
+  main { padding: 0 16px 48px; }
+  .pictures { gap: 12px; }
+  .viewer-canvas { padding: 12px; }
+}
+@media (pointer: coarse) {
+  .viewer-hint { display: none; }
+  .viewer-bar button, #nav button { min-height: 44px; }
+  .nav-toggle { width: 44px; height: 44px; }
+}
+`;
+
+// src/page.ts
+var escapeHtml = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+var icon = (path) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+var CHEVRON = icon('<path d="m4 6 4 4 4-4"/>');
+var EXTERNAL = icon('<path d="M6 3.5H3.5v9h9V10M9 3h4v4M13 3 7.5 8.5"/>');
+var CLOSE = icon('<path d="m4 4 8 8M12 4l-8 8"/>');
+var STYLE2 = `${THEME}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 ui-sans-serif, system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+h1, p { margin: 0; font: inherit; }
+button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+a { color: var(--accent); }
+svg { display: block; flex: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sub { color: var(--muted); font-size: 12px; }
+.meta { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center; }
+time { font-variant-numeric: tabular-nums; }
+.count::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--muted); }
+.count.changed::before { background: var(--changed); }
+.count.added::before { background: var(--added); }
+.count.removed::before { background: var(--removed); }
+
+header { display: flex; flex: none; gap: 8px 24px; align-items: center; justify-content: space-between; padding: 8px 16px 8px 8px; border-bottom: 1px solid var(--line); }
+h1 { min-width: 0; }
+.switch { display: flex; gap: 12px; align-items: center; max-width: 100%; padding: 4px 8px 4px 12px; border-radius: 8px; text-align: left; }
+.switch:hover, .switch[aria-expanded="true"] { background: var(--well); }
+.switch > span { display: grid; min-width: 0; }
+.switch b, .switch .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switch b { font-size: 16px; }
+.switch .meta { display: block; }
+.switch .meta > * + * { margin-left: 12px; }
+.switch svg { color: var(--muted); }
+#new-count { flex: none; padding: 0 8px; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 12px; font-weight: 600; }
+.links { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
+.links a { display: flex; gap: 6px; align-items: center; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; }
+.links a:hover { background: var(--well); }
+.links svg { width: 14px; height: 14px; color: var(--muted); }
+
+#runs {
+  position: fixed;
+  z-index: 2;
+  top: calc(var(--top, 64px) + 4px);
+  left: 8px;
+  width: min(480px, calc(100vw - 16px));
+  max-height: min(640px, calc(100dvh - var(--top, 64px) - 16px));
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 0.24);
+}
+#runs ul { margin: 0; padding: 8px; list-style: none; }
+#runs a, .broken { display: grid; padding: 8px 12px; border-radius: 8px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+#runs a:hover, #runs a[aria-current] { background: var(--well); }
+#runs a[aria-current] b { color: var(--accent); }
+.badge { color: var(--accent); font-weight: 600; }
+.backdrop { position: fixed; z-index: 1; inset: 0; }
+
+main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+.notice { padding: 24px 24px 0; }
+h1.notice { font-size: 16px; font-weight: 600; }
+p.notice { max-width: 640px; color: var(--muted); }
+.toast {
+  position: fixed;
+  z-index: 1;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  gap: 12px;
+  align-items: start;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 12px 12px 12px 16px;
+  border-radius: 12px;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.24);
+  overflow-wrap: anywhere;
+}
+.toast:not(:has(#status > *)) { display: none; }
+#status { display: grid; gap: 4px; min-width: 0; }
+.toast a, #status button { justify-self: start; color: inherit; font-weight: 600; text-decoration: underline; }
+.toast > button { padding: 4px; border-radius: 4px; }
+.toast :focus-visible { outline-color: currentColor; }
+@media (max-width: 799.98px) {
+  header { flex-direction: column; align-items: stretch; padding: 8px; }
+  .links { gap: 4px; padding: 0 4px; }
+  .links a { gap: 4px; padding-inline: 8px; font-size: 12px; }
+  .switch { width: 100%; }
+  .switch > span { flex: 1; }
+}
+`;
 
 // src/viewer.ts
 var VIEWER = `
@@ -2594,6 +3145,7 @@ const syncNav = () => {
 }
 syncNav()
 window.addEventListener('resize', syncNav)
+new ResizeObserver(syncNav).observe(document.querySelector('header'))
 
 const VIEWS_BY_STATUS = { changed: ['base', 'head', 'diff', 'overlay'], added: ['head'], removed: ['base'] }
 const LAYERS_BY_VIEW = { base: ['base'], head: ['head'], diff: ['head', 'diff'], overlay: ['base', 'head'] }
@@ -2730,281 +3282,6 @@ window.addEventListener('resize', () => dialog.open && resize())
 }
 `;
 
-// src/style.ts
-var STYLE = `
-:root {
-  color-scheme: light dark;
-  --bg: #ffffff;
-  --well: #f3f4f6;
-  --line: #dfe2e6;
-  --text: #1c1f23;
-  --muted: #5f6670;
-  --accent: #0b62d6;
-  --header: 78px;
-  --added: #1a7f37;
-  --removed: #c5303a;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0f1216;
-    --well: #1a1e24;
-    --line: #2f353d;
-    --text: #e8eaed;
-    --muted: #9aa2ad;
-    --accent: #6cabff;
-    --added: #56c271;
-    --removed: #ff8a80;
-  }
-}
-html { scroll-padding-top: calc(var(--header) + 16px); }
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 14px/1.6 ui-sans-serif, system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif;
-}
-h1, h2, p, figure { margin: 0; }
-button { font: inherit; color: inherit; cursor: pointer; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-header {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  padding: 12px 32px 12px 20px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
-}
-header * { scroll-margin-top: calc(-16px - var(--header)); }
-header h1 { font-size: 15px; line-height: 1.5; }
-header p { color: var(--muted); font-size: 13px; }
-.title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.viewer-close, .viewer-move button {
-  padding: 5px 12px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-.viewer-close:hover, .viewer-move button:hover { background: var(--well); }
-
-.summary { display: flex; flex-wrap: wrap; gap: 6px 24px; align-items: center; justify-content: space-between; }
-.segments {
-  display: flex;
-  flex: none;
-  padding: 2px;
-  background: var(--well);
-  border-radius: 8px;
-}
-.segments label { position: relative; cursor: pointer; }
-.segments input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
-.segments span, .segments button {
-  display: block;
-  padding: 3px 12px;
-  background: none;
-  border: 0;
-  border-radius: 6px;
-  color: var(--muted);
-  font-size: 13px;
-}
-.segments small { font-size: 12px; font-variant-numeric: tabular-nums; }
-.segments label:hover span, .segments button:hover { color: var(--text); }
-.segments :checked + span, .segments button[aria-pressed="true"] {
-  background: var(--bg);
-  color: var(--text);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
-}
-.segments :focus-visible + span { outline: 2px solid var(--accent); }
-.segments label:has(:disabled) { cursor: default; opacity: 0.45; }
-.segments.icons span { display: grid; place-items: center; width: 34px; height: 28px; padding: 0; }
-.fade { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
-.fade input { width: 120px; accent-color: var(--accent); }
-
-.nav-toggle {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  background: none;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  color: var(--muted);
-}
-.nav-toggle:hover, .nav-toggle[aria-expanded="true"] { background: var(--well); color: var(--text); }
-.layout { display: grid; grid-template-columns: minmax(0, 1fr); }
-#nav { padding: 16px 12px; }
-@media (min-width: 900px) {
-  body:not(.nav-toggled) .layout { grid-template-columns: 248px minmax(0, 1fr); }
-  .nav-toggled #nav { display: none; }
-  #nav {
-    position: sticky;
-    top: var(--header);
-    align-self: start;
-    height: calc(100dvh - var(--header));
-    overflow: auto;
-    border-right: 1px solid var(--line);
-  }
-}
-@media (max-width: 899.98px) {
-  body:not(.nav-toggled) #nav { display: none; }
-  #nav {
-    position: fixed;
-    z-index: 1;
-    top: var(--header);
-    left: 0;
-    width: min(300px, 85vw);
-    max-height: calc(100dvh - var(--header));
-    overflow: auto;
-    background: var(--bg);
-    box-shadow: 0 12px 32px rgb(0 0 0 / 0.24);
-  }
-}
-#nav ul { margin: 0; padding: 0; list-style: none; }
-#nav p { padding: 6px 8px 2px; font-weight: 600; overflow-wrap: anywhere; }
-#nav li + li:has(p) { margin-top: 8px; }
-#nav li li b { font-weight: 400; }
-#nav button {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  width: 100%;
-  padding: 6px 8px;
-  background: none;
-  border: 0;
-  border-radius: 6px;
-  text-align: left;
-}
-#nav button:hover { background: var(--well); }
-#nav button[aria-current] { background: var(--well); box-shadow: inset 3px 0 0 var(--accent); }
-#nav i {
-  display: grid;
-  flex: none;
-  place-items: start center;
-  width: 72px;
-  height: 54px;
-  overflow: hidden;
-  background: var(--well);
-  border-radius: 3px;
-  outline: 1px solid var(--line);
-}
-#nav i img { display: block; }
-.nav-text { display: grid; min-width: 0; }
-#nav b { font-weight: 600; overflow-wrap: anywhere; }
-#nav b + span { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-#nav b + .added { color: var(--added); }
-#nav b + .removed { color: var(--removed); }
-
-body:has([name="filter"][value="changed"]:checked) :is(.variant, #nav li[data-status]):not([data-status="changed"]),
-body:has([name="filter"][value="added"]:checked) :is(.variant, #nav li[data-status]):not([data-status="added"]),
-body:has([name="filter"][value="removed"]:checked) :is(.variant, #nav li[data-status]):not([data-status="removed"]),
-body:has([name="filter"][value="changed"]:checked) :is(.screen, #nav li):not(:has([data-status="changed"]), [data-status]),
-body:has([name="filter"][value="added"]:checked) :is(.screen, #nav li):not(:has([data-status="added"]), [data-status]),
-body:has([name="filter"][value="removed"]:checked) :is(.screen, #nav li):not(:has([data-status="removed"]), [data-status]) {
-  display: none;
-}
-
-main { padding: 0 32px 64px; }
-.screen { padding: 40px 0 48px; border-bottom: 1px solid var(--line); }
-.screen h2 { font-size: 22px; line-height: 1.3; overflow-wrap: anywhere; }
-.variant { margin-top: 24px; outline: none; }
-.variant + .variant { margin-top: 40px; }
-.variant-bar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; min-height: 32px; margin-bottom: 12px; }
-.variant-name { display: flex; flex: 1; flex-wrap: wrap; gap: 0 12px; }
-.variant:not(:has([value="overlay"]:checked)) .fade { display: none; }
-.variant-name b:empty { display: none; }
-.variant-name span { color: var(--muted); }
-.pictures {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, var(--picture)));
-  gap: 24px;
-  align-items: start;
-}
-figcaption { margin-bottom: 6px; color: var(--muted); font-size: 12px; }
-.zoom {
-  display: grid;
-  width: 100%;
-  padding: 0;
-  background: var(--well);
-  border: 0;
-  border-radius: 4px;
-  outline: 1px solid var(--line);
-  overflow: hidden;
-  cursor: zoom-in;
-}
-.zoom:hover { outline-color: var(--muted); }
-.zoom:focus-visible { outline: 2px solid var(--accent); }
-.zoom img { grid-area: 1 / 1; display: block; width: 100%; }
-html:not(.ready) .zoom { cursor: default; pointer-events: none; }
-.diff { visibility: hidden; opacity: 0.4; }
-.variant:has([value="diff"]:checked) .diff { visibility: visible; }
-.variant:has([value="diff"]:checked) .pictures, .variant:has([value="overlay"]:checked) .pictures {
-  grid-template-columns: minmax(0, var(--picture));
-}
-.variant:has([value="diff"]:checked) figure:first-child,
-.variant:has([value="diff"]:checked) figcaption,
-.variant:has([value="overlay"]:checked) figcaption { display: none; }
-.variant:has([value="overlay"]:checked) figure { grid-area: 1 / 1; }
-.variant:has([value="overlay"]:checked) figure:last-child { opacity: var(--fade, 0.5); }
-
-.unchanged { padding-top: 32px; color: var(--muted); }
-.unchanged summary { cursor: pointer; }
-.unchanged ul { margin: 12px 0 0; padding: 0; list-style: none; columns: 240px; }
-.unchanged li { padding: 3px 0; break-inside: avoid; overflow-wrap: anywhere; }
-.unchanged li span { margin-left: 8px; font-size: 12px; }
-
-#viewer {
-  width: 100vw;
-  height: 100dvh;
-  max-width: none;
-  max-height: none;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: var(--well);
-  color: var(--text);
-}
-#viewer[open] { display: flex; flex-direction: column; }
-.viewer-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-  align-items: center;
-  padding: 10px 16px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
-}
-.viewer-bar h2 { flex: 1; min-width: 160px; font-size: 15px; overflow-wrap: anywhere; }
-.viewer-bar h2 span { margin-left: 8px; color: var(--muted); font-weight: 400; }
-.viewer-move { display: flex; gap: 4px; }
-.viewer-move button:disabled { color: var(--muted); opacity: 0.5; cursor: default; }
-.viewer-canvas { flex: 1; overflow: auto; padding: 24px; }
-.viewer-canvas:focus-visible { outline-offset: -2px; }
-.viewer-stage { position: relative; margin: 0 auto; background: var(--bg); outline: 1px solid var(--line); }
-.viewer-stage img { position: absolute; top: 0; left: 0; }
-.viewer-stage img[data-layer="diff"] { opacity: 0.4; }
-.viewer-foot { display: flex; gap: 8px 20px; align-items: center; justify-content: flex-end; width: 100%; }
-.viewer-hint { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; }
-
-@media (max-width: 720px) {
-  header { align-items: start; gap: 12px; padding: 12px 16px; }
-  .segments span { padding: 3px 9px; }
-  main { padding: 0 16px 48px; }
-  .pictures { gap: 12px; }
-  .viewer-canvas { padding: 12px; }
-}
-@media (pointer: coarse) {
-  .viewer-hint { display: none; }
-  .viewer-bar button, #nav button { min-height: 44px; }
-  .nav-toggle { width: 44px; height: 44px; }
-}
-`;
-
 // src/thumbnail.ts
 var import_pngjs2 = __toESM(require_png(), 1);
 var HEIGHT = 108;
@@ -3051,16 +3328,15 @@ var writeAverage = (target, offset, { image, columns, rows, sums }) => {
 };
 
 // src/report.ts
-var escapeHtml = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 var LAYERS = [
   {
     name: "base",
-    read: ({ baselineDir: baselineDir2 }, key) => readFile2(join3(baselineDir2, `${key}.png`)),
+    read: ({ baselineDir: baselineDir2 }, key) => readFile2(join5(baselineDir2, `${key}.png`)),
     statuses: ["changed", "removed"]
   },
   {
     name: "head",
-    read: ({ currentDir: currentDir2 }, key) => readFile2(join3(currentDir2, `${key}.png`)),
+    read: ({ currentDir: currentDir2 }, key) => readFile2(join5(currentDir2, `${key}.png`)),
     statuses: ["changed", "added"]
   },
   { name: "diff", read: readDiffImage, statuses: ["changed"] },
@@ -3068,7 +3344,7 @@ var LAYERS = [
     name: "thumbnail",
     read: async ({ baselineDir: baselineDir2, currentDir: currentDir2, report }, key) => {
       const removed = report.comparisons.some((item) => item.key === key && item.status === "removed");
-      return createThumbnail(await readFile2(join3(removed ? baselineDir2 : currentDir2, `${key}.png`)));
+      return createThumbnail(await readFile2(join5(removed ? baselineDir2 : currentDir2, `${key}.png`)));
     },
     statuses: ["changed", "added", "removed"]
   }
@@ -3116,35 +3392,38 @@ var PICTURES2 = {
   removed: [{ layer: "base", caption: "\u5909\u66F4\u524D" }],
   unchanged: []
 };
+var FLAT_RATIO = 3;
+var isFlat = ({ width, height }) => width / height >= FLAT_RATIO;
+var labelOf = (name) => name.replaceAll("__", " \xB7 ");
 var anchorOf = ({ key }) => `image-${encodeURIComponent(key)}`;
-var icon = (path) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${path}</svg>`;
+var icon2 = (path) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${path}</svg>`;
 var MODES = [
   {
     value: "side",
     label: "\u4E26\u3079\u308B",
-    icon: icon('<rect x="1.5" y="2.5" width="5" height="11" rx="1"/><rect x="9.5" y="2.5" width="5" height="11" rx="1"/>')
+    icon: icon2('<rect x="1.5" y="2.5" width="5" height="11" rx="1"/><rect x="9.5" y="2.5" width="5" height="11" rx="1"/>')
   },
   {
     value: "diff",
     label: "\u5DEE\u5206\u306E\u307F",
-    icon: icon('<rect x="2" y="1.5" width="12" height="13" rx="1.5"/><path d="M8 4v4M6 6h4M6 11.5h4"/>')
+    icon: icon2('<rect x="2" y="1.5" width="12" height="13" rx="1.5"/><path d="M8 4v4M6 6h4M6 11.5h4"/>')
   },
   {
     value: "overlay",
     label: "\u91CD\u306D\u308B",
-    icon: icon('<rect x="1.5" y="1.5" width="9" height="9" rx="1"/><rect x="5.5" y="5.5" width="9" height="9" rx="1"/>')
+    icon: icon2('<rect x="1.5" y="1.5" width="9" height="9" rx="1"/><rect x="5.5" y="5.5" width="9" height="9" rx="1"/>')
   }
 ];
 var FADE = `this.closest('.variant').style.setProperty('--fade', this.value / 100)`;
 var modeSwitch = (comparison) => `
 <label class="fade">\u5909\u66F4\u524D<input type="range" min="0" max="100" value="50" aria-label="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055" oninput="${escapeHtml(FADE)}">\u5909\u66F4\u5F8C</label>
 <div class="segments icons" role="radiogroup" aria-label="${escapeHtml(`${fullNameOf(comparison)} \u306E\u8868\u793A`)}">${MODES.map(
-  ({ value, label, icon: icon2 }) => `<label title="${label}"><input type="radio" name="mode-${escapeHtml(anchorOf(comparison))}" value="${value}" aria-label="${label}"${value === "side" ? " checked" : ""}><span>${icon2}</span></label>`
+  ({ value, label, icon: icon3 }) => `<label title="${label}"><input type="radio" name="mode-${escapeHtml(anchorOf(comparison))}" value="${value}" aria-label="${label}"${value === "side" ? " checked" : ""}><span>${icon3}</span></label>`
 ).join("")}</div>`;
 var variant2 = (comparison, images) => `
-<div class="variant" id="${escapeHtml(anchorOf(comparison))}" tabindex="-1" data-key="${escapeHtml(comparison.key)}" data-status="${comparison.status}">
+<div class="variant${isFlat(comparison) ? " flat" : ""}" id="${escapeHtml(anchorOf(comparison))}" tabindex="-1" data-key="${escapeHtml(comparison.key)}" data-status="${comparison.status}">
   <div class="variant-bar">
-    <p class="variant-name"><b>${escapeHtml(nameOf(comparison).size)}</b><span>${describeChange(comparison)}</span></p>
+    <p class="variant-name"><b>${escapeHtml(labelOf(nameOf(comparison).size))}</b><span>${describeChange(comparison)}</span></p>
     ${comparison.status === "changed" ? modeSwitch(comparison) : ""}
   </div>
   <div class="pictures" style="--picture:${comparison.width}px">${PICTURES2[comparison.status].map((side) => picture(comparison, images, side)).join("")}</div>
@@ -3178,11 +3457,12 @@ var NAV_TOGGLE = `
 var navState = (comparison) => {
   if (comparison.status === "added") return { text: "\u8FFD\u52A0", attribute: ' class="added"' };
   if (comparison.status === "removed") return { text: "\u524A\u9664", attribute: ' class="removed"' };
-  return { text: percent(comparison.diffRatio), attribute: "" };
+  const text = percent(comparison.diffRatio);
+  return { text, attribute: comparison.diffRatio < 0.01 ? " hidden" : "" };
 };
 var navItem = (comparison, label, images) => {
   const { text, attribute } = navState(comparison);
-  return `<li data-status="${comparison.status}"><button aria-label="${escapeHtml(`${fullNameOf(comparison)} ${text}`)}" data-jump="${escapeHtml(anchorOf(comparison))}"><i><img style="width:${thumbnailWidth(comparison.width)}px" src="${images[`thumbnail/${comparison.key}`]}" alt=""></i><span class="nav-text"><b>${escapeHtml(label)}</b><span${attribute}>${text}</span></span></button></li>`;
+  return `<li data-status="${comparison.status}"${isFlat(comparison) ? ' class="flat"' : ""}><button aria-label="${escapeHtml(`${fullNameOf(comparison)} ${text}`)}" data-jump="${escapeHtml(anchorOf(comparison))}"><i><img style="width:${thumbnailWidth(comparison.width)}px" src="${images[`thumbnail/${comparison.key}`]}" alt=""></i><span class="nav-text"><b>${escapeHtml(labelOf(label))}</b><span${attribute}>${text}</span></span></button></li>`;
 };
 var navScreen = ({ name, variants }, images) => variants.length === 1 && nameOf(variants[0]).size === "" ? navItem(variants[0], name, images) : `<li><p>${escapeHtml(name)}</p><ul>${variants.map((comparison) => navItem(comparison, nameOf(comparison).size || name, images)).join("")}</ul></li>`;
 var navigation = (screens, images) => `
@@ -3243,7 +3523,7 @@ var html = (title, report, shown, images, omitted) => {
 <header>
   ${screens.length > 0 ? NAV_TOGGLE : ""}
   <div class="title">
-    <h1>${escapeHtml(title)}</h1>
+    <h1 id="title">${escapeHtml(title)}</h1>
     <div class="summary">
       <p>${summary(report)}${omitted > 0 ? `\uFF08\u8868\u793A\u306E\u4E0A\u9650\u3092\u8D85\u3048\u305F ${omitted} \u679A\u306F\u7701\u7565\uFF09` : ""} \xB7 ${createdAt(report)}</p>
       ${shown.length > 0 ? filterSwitch(shown) : ""}
@@ -3265,10 +3545,138 @@ ${VIEWER}
 `;
 };
 
+// src/save-run.ts
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmod, lstat, mkdir as mkdir2, readdir as readdir2, readFile as readFile3, rename, rm, writeFile as writeFile2 } from "node:fs/promises";
+import { basename, dirname, join as join6, resolve as resolve2 } from "node:path";
+import { promisify } from "node:util";
+var KEPT_RUNS = 20;
+var STALE_AFTER_MS = 24 * 60 * 60 * 1e3;
+var DIR_MODE = 448;
+var FILE_MODE = 384;
+async function saveRun(input) {
+  const git = await readGit(input.repoDir);
+  const savedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const run = {
+    version: 1,
+    id: `${savedAt.replace(/[-:.]/g, "")}-${randomBytes(4).toString("hex")}`,
+    savedAt,
+    title: input.title,
+    ...git,
+    pullRequest: input.pullRequest,
+    baseSha: input.baseSha,
+    headSha: input.headSha,
+    screens: screensOf(input.report)
+  };
+  const root = resolve2(runsDir());
+  await mkdir2(root, { recursive: true, mode: DIR_MODE });
+  await chmod(root, DIR_MODE);
+  const staging = join6(root, `.tmp-${run.id}`);
+  const destination = join6(root, run.id);
+  try {
+    await writeRun(staging, run, input);
+    await rename(staging, destination);
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true });
+    throw error;
+  }
+  await prune(root, run);
+  return destination;
+}
+async function readGit(repoDir) {
+  const git = async (...args) => (await promisify(execFile)("git", ["-C", repoDir, ...args], { env: { ...process.env, LC_ALL: "C" } })).stdout.trim();
+  const gitDir = await git("rev-parse", "--path-format=absolute", "--git-common-dir").catch((error) => {
+    if (!error.stderr?.includes("not a git repository")) throw error;
+    throw new Error(
+      `Git \u30EA\u30DD\u30B8\u30C8\u30EA\u3067\u306F\u3042\u308A\u307E\u305B\u3093\uFF08${repoDir}\uFF09\u3002--repo-dir \u3067\u5BFE\u8C61\u306E\u30EA\u30DD\u30B8\u30C8\u30EA\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u6BD4\u8F03\u306F\u6210\u529F\u3057\u3066\u3044\u307E\u3059`,
+      { cause: error }
+    );
+  });
+  const branch = await git("branch", "--show-current");
+  const origin = await git("config", "--default", "", "--get", "remote.origin.url");
+  if (origin === "") return { repository: basename(dirname(gitDir)), identity: gitDir, gitDir, branch };
+  const identity = locationOf(origin);
+  return { repository: identity.split("/").filter(Boolean).slice(-2).join("/"), identity, gitDir, branch };
+}
+var locationOf = (origin) => {
+  const url = origin.replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/\.git$/, "");
+  return url.includes("://") ? url.replace(/^[^:]+:\/\/(?:[^/]*@)?([^/:]*)(?::\d+)?/, "$1") : url.replace(/^(?:[^/]*@)?([^/:]+):\/?/, "$1/");
+};
+function screensOf(report) {
+  const unchanged = report.comparisons.filter(({ status }) => status === "unchanged");
+  return [...differencesOf(report), ...unchanged].map((comparison) => {
+    const { key, status, diffRatio, diffRegions, baselineSize, currentSize, width, height } = comparison;
+    const diffSize = report.diffImages.has(key) ? { width, height } : void 0;
+    return { key, status, diffRatio, diffRegions, baselineSize, currentSize, diffSize };
+  });
+}
+async function writeRun(directory, run, input) {
+  await mkdir2(directory, { mode: DIR_MODE });
+  const write = (name, data) => writeFile2(join6(directory, name), data, { mode: FILE_MODE });
+  for (const [side, source] of [["base", input.baselineDir], ["head", input.currentDir]]) {
+    await mkdir2(join6(directory, side), { mode: DIR_MODE });
+    for (const name of (await readdir2(source)).filter((file) => file.endsWith(".png"))) {
+      await write(join6(side, name), await readFile3(join6(source, name)));
+    }
+  }
+  await mkdir2(join6(directory, "diff"), { mode: DIR_MODE });
+  for (const [key, image] of input.report.diffImages) {
+    await write(join6("diff", `${key}.png`), image);
+  }
+  await write(REPORT_FILE, await readFile3(input.reportFile));
+  await write(RUN_FILE, JSON.stringify(run, null, 2));
+}
+async function prune(root, saved) {
+  const directories = (await readdir2(root, { withFileTypes: true })).filter(
+    (entry) => entry.isDirectory() && entry.name !== saved.id && RUN_ID.test(entry.name.replace(/^\.tmp-/, ""))
+  );
+  const entries = await Promise.all(
+    directories.map(async ({ name }) => ({
+      path: join6(root, name),
+      run: name.startsWith(".tmp-") ? void 0 : await readRun(join6(root, name))
+    }))
+  );
+  const readable = entries.flatMap(({ path, run }) => run ? [{ path, run }] : []);
+  const isSuperseded = (run) => run.id < saved.id && run.identity === saved.identity && run.pullRequest === saved.pullRequest && (saved.pullRequest !== void 0 || saved.branch !== "" && run.branch === saved.branch);
+  const superseded = readable.filter(({ run }) => isSuperseded(run));
+  const overflow = readable.filter(({ run }) => !isSuperseded(run)).sort((a, b) => b.run.savedAt.localeCompare(a.run.savedAt)).slice(KEPT_RUNS - 1);
+  const unreadable = await Promise.all(
+    entries.filter(({ run }) => !run).map(async ({ path }) => ({ path, stale: await isStale(path) }))
+  );
+  await Promise.all(
+    [...superseded, ...overflow, ...unreadable.filter(({ stale }) => stale)].map(
+      ({ path }) => rm(path, { recursive: true, force: true })
+    )
+  );
+}
+var isStoredRun = (value) => {
+  if (typeof value !== "object" || value === null) return false;
+  const { id, identity, branch, savedAt } = value;
+  return [id, identity, branch, savedAt].every((field) => typeof field === "string");
+};
+async function readRun(directory) {
+  try {
+    const value = JSON.parse(await readFile3(join6(directory, RUN_FILE), "utf8"));
+    return isStoredRun(value) ? value : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function isStale(path) {
+  try {
+    return Date.now() - (await lstat(path)).mtimeMs > STALE_AFTER_MS;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 // src/main.ts
 var USAGE = `\u4F7F\u3044\u65B9:
   node vrt.mjs --base \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA --head \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA --out \u30D5\u30A1\u30A4\u30EB.html
     [--title \u898B\u51FA\u3057] [--min-diff-pixels ${config.minDiffPixels}] [--color-threshold ${config.colorThreshold}] [--comment \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA]
+    [--save --base-sha SHA --head-sha SHA [--pr \u756A\u53F7] [--repo-dir \u30C7\u30A3\u30EC\u30AF\u30C8\u30EA] [--open]]
 
   2 \u3064\u306E\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u306E\u540C\u3058\u540D\u524D\u306E PNG \u3092\u6BD4\u3079\u3001\u5DEE\u5206\u306E\u3042\u308B\u753B\u9762\u3060\u3051\u3092 1 \u30D5\u30A1\u30A4\u30EB\u306E HTML \u306B\u307E\u3068\u3081\u308B\u3002
   \u6A19\u6E96\u51FA\u529B\u306F\u8981\u7D04\u3060\u3051\u3002\u753B\u50CF\u3092\u958B\u304B\u305A\u306B\u3001\u3069\u306E\u753B\u9762\u304C\u3069\u308C\u3060\u3051\u5909\u308F\u3063\u305F\u304B\u3092\u5224\u65AD\u3067\u304D\u308B
@@ -3279,6 +3687,14 @@ var USAGE = `\u4F7F\u3044\u65B9:
   --color-threshold: \u7121\u8996\u3059\u308B\u8272\u306E\u5DEE\uFF080\u301C1\uFF09\u3002\u63CF\u753B\u306E\u63FA\u3089\u304E\u3067\u8272\u304C\u308F\u305A\u304B\u306B\u5909\u308F\u308B\u74B0\u5883\u3067\u4E0A\u3052\u308B
   --out \u306B\u524D\u56DE\u306E\u30D5\u30A1\u30A4\u30EB\u304C\u3042\u308C\u3070\u3001\u6BD4\u8F03\u306E\u524D\u306B\u6D88\u3059\uFF08\u5931\u6557\u6642\u306B\u53E4\u3044\u7D50\u679C\u3092\u6B8B\u3055\u306A\u3044\uFF09
   --comment: PR \u30B3\u30E1\u30F3\u30C8\u306E\u672C\u6587 comment.md \u3068\u753B\u50CF\u3092\u66F8\u304D\u51FA\u3059\u3002\u7A7A\u3067\u306A\u3044\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u306A\u3089\u5931\u6557\u306B\u3059\u308B
+  --save: \u7D50\u679C\u3092\u4FDD\u5B58\u3059\u308B\uFF08$GITHUB_VRT_STATE_DIR/runs\u3001
+    $XDG_STATE_HOME/github-vrt/runs\u3001~/.local/state/github-vrt/runs \u306E\u9806\u306B\u6C7A\u3081\u308B\uFF09\u3002\u540C\u3058 PR \u304B\u30D6\u30E9\u30F3\u30C1\u306E
+    \u524D\u56DE\u5206\u3068\u3001\u65B0\u3057\u3044\u9806\u3067 20 \u4EF6\u3092\u8D85\u3048\u308B\u5206\u306F\u6D88\u3059\u3002\u4FDD\u5B58\u306B\u5931\u6557\u3057\u3066\u3082\u7D42\u4E86\u30B3\u30FC\u30C9\u306F\u5909\u3048\u306A\u3044
+  --base-sha\u30FB--head-sha: \u6BD4\u3079\u305F\u30B3\u30DF\u30C3\u30C8\uFF087\u301C40 \u6841\u306E 16 \u9032\uFF09\u3002--save \u3067\u306F\u5FC5\u9808
+  --pr: PR \u756A\u53F7\u3002--repo-dir: \u5BFE\u8C61\u306E\u30EA\u30DD\u30B8\u30C8\u30EA\uFF08\u65E2\u5B9A\u306F\u30AB\u30EC\u30F3\u30C8\uFF09
+  --open: \u4FDD\u5B58\u3057\u305F\u6BD4\u8F03\u3092\u30D6\u30E9\u30A6\u30B6\u306E\u4E00\u89A7\u753B\u9762\u306B\u51FA\u3059\u3002--save \u304C\u5FC5\u9808\u3002\u753B\u9762\u3092\u958B\u3044\u3066\u3044\u308C\u3070\u65B0\u7740\u304C\u51FA\u3066\u3001
+    \u7121\u3051\u308C\u3070\u65E2\u5B9A\u306E\u30D6\u30E9\u30A6\u30B6\u3067\u958B\u304F\uFF08GITHUB_VRT_BROWSER \u3067\u3001\u958B\u304F\u306E\u306B\u4F7F\u3046\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u3092\u6307\u5B9A\u3067\u304D\u308B\uFF09\u3002
+    CI \u3068 SSH \u306E\u63A5\u7D9A\u5148\u3067\u306F\u3001GITHUB_VRT_BROWSER \u304C\u7121\u3051\u308C\u3070\u4F55\u3082\u8868\u793A\u3057\u306A\u3044\u3002\u8868\u793A\u306B\u5931\u6557\u3057\u3066\u3082\u7D42\u4E86\u30B3\u30FC\u30C9\u306F\u5909\u3048\u306A\u3044
   PR \u3078\u8F09\u305B\u308B: gh pr-artifact publish <PR> '\u30D5\u30A1\u30A4\u30EB.html#VRT'`;
 var STATUS_LABELS = { changed: "\u5909\u66F4", added: "\u8FFD\u52A0", removed: "\u524A\u9664", unchanged: "\u4E00\u81F4" };
 var fail = (message) => {
@@ -3289,6 +3705,39 @@ var describe = ({ key, status, diffPixels, diffRatio, sizeChanged }) => {
   const amount = status === "changed" ? ` ${(diffRatio * 100).toFixed(2)}% (${diffPixels}px)` : "";
   return `  ${STATUS_LABELS[status]} ${key}${amount}${sizeChanged ? " \u30B5\u30A4\u30BA\u5909\u5316\u3042\u308A" : ""}`;
 };
+var messageOf = (error) => error instanceof Error ? error.message : String(error);
+var trySave = async (input) => {
+  try {
+    const destination = await saveRun(input);
+    console.log(`\u4FDD\u5B58: ${destination}`);
+    return destination;
+  } catch (error) {
+    console.error(`\u4FDD\u5B58\u306B\u5931\u6557: ${messageOf(error)}`);
+    return void 0;
+  }
+};
+var tryOpen = async (destination) => {
+  try {
+    await openRun(basename2(destination));
+  } catch (error) {
+    console.error(`\u8868\u793A\u306B\u5931\u6557: ${messageOf(error)}`);
+  }
+};
+var parseSaveOptions = ({
+  pr,
+  "base-sha": baseSha,
+  "head-sha": headSha,
+  "repo-dir": repoDir
+}) => {
+  if (pr !== void 0 && !/^\d+$/.test(pr)) fail("--pr \u306F\u6570\u5B57\u3067\u6307\u5B9A\u3059\u308B");
+  const sha = (name, value = "") => /^[0-9a-f]{7,40}$/i.test(value) ? value : fail(`${name} \u306F 7\u301C40 \u6841\u306E 16 \u9032\u3067\u6307\u5B9A\u3059\u308B`);
+  return {
+    pullRequest: pr === void 0 ? void 0 : Number(pr),
+    baseSha: sha("--base-sha", baseSha),
+    headSha: sha("--head-sha", headSha),
+    repoDir: resolve3(repoDir ?? ".")
+  };
+};
 var { values } = parseArgs({
   options: {
     base: { type: "string" },
@@ -3298,33 +3747,41 @@ var { values } = parseArgs({
     title: { type: "string", default: "VRT" },
     "min-diff-pixels": { type: "string", default: String(config.minDiffPixels) },
     "color-threshold": { type: "string", default: String(config.colorThreshold) },
-    help: { type: "boolean", default: false }
+    help: { type: "boolean", default: false },
+    save: { type: "boolean", default: false },
+    open: { type: "boolean", default: false },
+    pr: { type: "string" },
+    "base-sha": { type: "string" },
+    "head-sha": { type: "string" },
+    "repo-dir": { type: "string" }
   }
 });
 if (values.help) {
   console.log(USAGE);
   process.exit(0);
 }
-var baselineDir = resolve(values.base ?? fail(USAGE));
-var currentDir = resolve(values.head ?? fail(USAGE));
-var outFile = resolve(values.out ?? fail(USAGE));
-await rm(outFile, { force: true });
-var commentDir = values.comment === void 0 ? void 0 : resolve(values.comment);
-if (commentDir && existsSync(commentDir) && (await readdir2(commentDir)).length > 0) {
+var baselineDir = resolve3(values.base ?? fail(USAGE));
+var currentDir = resolve3(values.head ?? fail(USAGE));
+var outFile = resolve3(values.out ?? fail(USAGE));
+await rm2(outFile, { force: true });
+var commentDir = values.comment === void 0 ? void 0 : resolve3(values.comment);
+if (commentDir && existsSync(commentDir) && (await readdir3(commentDir)).length > 0) {
   fail(`--comment \u306E\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u304C\u7A7A\u3067\u306A\u3044: ${commentDir}`);
 }
 var minDiffPixels = Number(values["min-diff-pixels"]);
 if (!(minDiffPixels >= 0)) fail("--min-diff-pixels \u306F 0 \u4EE5\u4E0A\u306E\u6570\u3067\u6307\u5B9A\u3059\u308B");
 var colorThreshold = Number(values["color-threshold"]);
 if (!(colorThreshold >= 0 && colorThreshold <= 1)) fail("--color-threshold \u306F 0 \u4EE5\u4E0A 1 \u4EE5\u4E0B\u306E\u6570\u3067\u6307\u5B9A\u3059\u308B");
+if (values.open && !values.save) fail("--open \u306F --save \u3068\u4E00\u7DD2\u306B\u6307\u5B9A\u3059\u308B");
+var saveOptions = values.save ? parseSaveOptions(values) : void 0;
 for (const dir of [baselineDir, currentDir]) {
   if (!existsSync(dir)) fail(`\u30C7\u30A3\u30EC\u30AF\u30C8\u30EA\u304C\u7121\u3044: ${dir}`);
 }
 try {
   const report = await compareAll({ baselineDir, currentDir, minDiffPixels, colorThreshold });
   const html2 = await renderReport({ report, baselineDir, currentDir, title: values.title });
-  await mkdir2(dirname(outFile), { recursive: true });
-  await writeFile2(outFile, html2);
+  await mkdir3(dirname2(outFile), { recursive: true });
+  await writeFile3(outFile, html2);
   if (commentDir) await writeComment({ report, baselineDir, currentDir, outDir: commentDir });
   const differences = differencesOf(report);
   const omitted = (limit, place) => differences.length > limit ? [`  ${place}\u3067\u306F ${differences.length - limit} \u4EF6\u3092\u7701\u7565`] : [];
@@ -3337,7 +3794,12 @@ try {
       `\u30EC\u30DD\u30FC\u30C8: ${outFile}\uFF08${(Buffer.byteLength(html2) / 1024 / 1024).toFixed(1)}MB\uFF09`
     ].join("\n")
   );
+  if (saveOptions) {
+    const input = { ...saveOptions, report, baselineDir, currentDir, reportFile: outFile, title: values.title };
+    const destination = await trySave(input);
+    if (destination && values.open) await tryOpen(destination);
+  }
 } catch (error) {
-  console.error(`\u6BD4\u8F03\u306B\u5931\u6557: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`\u6BD4\u8F03\u306B\u5931\u6557: ${messageOf(error)}`);
   process.exitCode = 1;
 }

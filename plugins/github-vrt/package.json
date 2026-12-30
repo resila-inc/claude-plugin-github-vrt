@@ -7,9 +7,11 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/vrt.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "build": "npm run build:vrt && npm run build:serve",
+    "build:vrt": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/vrt.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "build:serve": "esbuild src/serve.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/serve.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "typecheck": "tsc",
-    "test": "bash tests/vrt.test.sh && bash tests/publish.test.sh && node --test tests/suggest-compare.test.mjs",
+    "test": "bash tests/vrt.test.sh && bash tests/publish.test.sh && node --test tests/suggest-compare.test.mjs tests/save-run.test.mjs tests/serve.test.mjs",
     "test:browser": "node --test tests/browser.test.mjs"
   },
   "devDependencies": {

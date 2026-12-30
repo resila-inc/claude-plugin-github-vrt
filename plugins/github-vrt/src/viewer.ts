@@ -48,6 +48,7 @@ const syncNav = () => {
 }
 syncNav()
 window.addEventListener('resize', syncNav)
+new ResizeObserver(syncNav).observe(document.querySelector('header'))
 
 const VIEWS_BY_STATUS = { changed: ['base', 'head', 'diff', 'overlay'], added: ['head'], removed: ['base'] }
 const LAYERS_BY_VIEW = { base: ['base'], head: ['head'], diff: ['head', 'diff'], overlay: ['base', 'head'] }

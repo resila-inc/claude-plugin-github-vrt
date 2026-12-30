@@ -1,13 +1,15 @@
-export const STYLE = `
+/** 明暗の配色の変数。レポートと一覧画面で共通。 */
+export const THEME = `
 :root {
   color-scheme: light dark;
   --bg: #ffffff;
-  --well: #f3f4f6;
+  --well: #f1f2f4;
   --line: #dfe2e6;
   --text: #1c1f23;
   --muted: #5f6670;
   --accent: #0b62d6;
   --header: 78px;
+  --changed: #db2777;
   --added: #1a7f37;
   --removed: #c5303a;
 }
@@ -19,11 +21,14 @@ export const STYLE = `
     --text: #e8eaed;
     --muted: #9aa2ad;
     --accent: #6cabff;
+    --changed: #f472b6;
     --added: #56c271;
     --removed: #ff8a80;
   }
 }
-html { scroll-padding-top: calc(var(--header) + 16px); }
+`
+
+export const STYLE = `${THEME}html { scroll-padding-top: calc(var(--header) + 16px); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
@@ -48,7 +53,8 @@ header {
   border-bottom: 1px solid var(--line);
 }
 header * { scroll-margin-top: calc(-16px - var(--header)); }
-header h1 { font-size: 15px; line-height: 1.5; }
+header h1 { font-size: 16px; line-height: 1.5; }
+header h1:target { display: none; }
 header p { color: var(--muted); font-size: 13px; }
 .title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .viewer-close, .viewer-move button {
@@ -87,6 +93,7 @@ header p { color: var(--muted); font-size: 13px; }
 }
 .segments :focus-visible + span { outline: 2px solid var(--accent); }
 .segments label:has(:disabled) { cursor: default; opacity: 0.45; }
+.segments.icons { background: none; }
 .segments.icons span { display: grid; place-items: center; width: 34px; height: 28px; padding: 0; }
 .fade { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
 .fade input { width: 120px; accent-color: var(--accent); }
@@ -141,7 +148,7 @@ header p { color: var(--muted); font-size: 13px; }
   gap: 12px;
   align-items: center;
   width: 100%;
-  padding: 6px 8px;
+  padding: 4px 8px;
   background: none;
   border: 0;
   border-radius: 6px;
@@ -153,17 +160,18 @@ header p { color: var(--muted); font-size: 13px; }
   display: grid;
   flex: none;
   place-items: start center;
-  width: 72px;
-  height: 54px;
+  width: 56px;
+  max-height: 42px;
   overflow: hidden;
   background: var(--well);
   border-radius: 3px;
   outline: 1px solid var(--line);
 }
 #nav i img { display: block; }
-.nav-text { display: grid; min-width: 0; }
-#nav b { font-weight: 600; overflow-wrap: anywhere; }
-#nav b + span { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#nav .flat i { display: none; }
+.nav-text { display: flex; flex: 1; gap: 0 8px; align-items: baseline; justify-content: space-between; min-width: 0; }
+#nav b { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+#nav b + span { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 #nav b + .added { color: var(--added); }
 #nav b + .removed { color: var(--removed); }
 
@@ -176,12 +184,13 @@ body:has([name="filter"][value="removed"]:checked) :is(.screen, #nav li):not(:ha
   display: none;
 }
 
-main { padding: 0 32px 64px; }
-.screen { padding: 40px 0 48px; border-bottom: 1px solid var(--line); }
-.screen h2 { font-size: 22px; line-height: 1.3; overflow-wrap: anywhere; }
-.variant { margin-top: 24px; outline: none; }
-.variant + .variant { margin-top: 40px; }
-.variant-bar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; min-height: 32px; margin-bottom: 12px; }
+main { min-height: calc(100dvh - var(--header)); padding: 0 32px 64px; background: var(--well); }
+.screen { padding: 32px 0; }
+.screen + .screen { border-top: 1px solid var(--line); }
+.screen h2 { font-size: 20px; line-height: 1.3; overflow-wrap: anywhere; }
+.variant { margin-top: 16px; outline: none; }
+.variant + .variant { margin-top: 32px; }
+.variant-bar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; min-height: 32px; margin-bottom: 8px; }
 .variant-name { display: flex; flex: 1; flex-wrap: wrap; gap: 0 12px; }
 .variant:not(:has([value="overlay"]:checked)) .fade { display: none; }
 .variant-name b:empty { display: none; }
@@ -192,12 +201,20 @@ main { padding: 0 32px 64px; }
   gap: 24px;
   align-items: start;
 }
-figcaption { margin-bottom: 6px; color: var(--muted); font-size: 12px; }
+@media (min-width: 721px) {
+  .flat .pictures { grid-template-columns: minmax(0, calc(var(--picture) + 64px)); gap: 8px; }
+  .flat figure { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px; align-items: center; }
+  .flat figcaption { margin: 0; }
+}
+@media (max-width: 720px) {
+  .flat .pictures { grid-template-columns: minmax(0, 1fr); }
+}
+figcaption { margin-bottom: 4px; color: var(--muted); font-size: 12px; }
 .zoom {
   display: grid;
   width: 100%;
   padding: 0;
-  background: var(--well);
+  background: var(--bg);
   border: 0;
   border-radius: 4px;
   outline: 1px solid var(--line);
@@ -216,10 +233,11 @@ html:not(.ready) .zoom { cursor: default; pointer-events: none; }
 .variant:has([value="diff"]:checked) figure:first-child,
 .variant:has([value="diff"]:checked) figcaption,
 .variant:has([value="overlay"]:checked) figcaption { display: none; }
+.variant:has([value="diff"]:checked) figure, .variant:has([value="overlay"]:checked) figure { display: block; }
 .variant:has([value="overlay"]:checked) figure { grid-area: 1 / 1; }
 .variant:has([value="overlay"]:checked) figure:last-child { opacity: var(--fade, 0.5); }
 
-.unchanged { padding-top: 32px; color: var(--muted); }
+.unchanged { padding: 32px 0; border-top: 1px solid var(--line); color: var(--muted); }
 .unchanged summary { cursor: pointer; }
 .unchanged ul { margin: 12px 0 0; padding: 0; list-style: none; columns: 240px; }
 .unchanged li { padding: 3px 0; break-inside: avoid; overflow-wrap: anywhere; }

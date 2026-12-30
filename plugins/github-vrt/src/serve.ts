@@ -1,23 +1,24 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { connect, type ListenOptions } from 'node:net'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { listRuns } from './list-runs.ts'
 import { socketPath, VERSION } from './open.ts'
-import { renderDenied, renderPage, renderRedirect } from './page.ts'
+import { renderPage } from './page.ts'
 import { REPORT_FILE, RUN_ID, stateDir } from './run.ts'
 
 const PORTS = [47831, 47832, 47833, 47834, 47835]
 const STALE_CHECKS = 3
 const STALE_INTERVAL_MS = 50
-const TICKET_MS = 60 * 1000
+const OPENING_MS = 10 * 1000
+const RECONNECT_MS = 1000
+const SETTLE_MS = Number(process.env.GITHUB_VRT_SETTLE_MS) || 2 * RECONNECT_MS
 const HEARTBEAT_MS = 25 * 1000
 const MAX_STREAMS = 4
 const IDLE_MS = Number(process.env.GITHUB_VRT_IDLE_MS) || 30 * 60 * 1000
-const COOKIE = 'github_vrt'
-const TICKET_PAGE = /^open-[0-9a-f]{16}\.html$/
+const HOSTS = ['github-vrt.localhost', 'localhost', '127.0.0.1', '[::1]']
 
 const COMMON_HEADERS = {
   'Cache-Control': 'no-store',
@@ -60,20 +61,19 @@ const readBody = async (request: IncomingMessage) => {
   return Buffer.concat(chunks).toString()
 }
 
+const runEvent = (id: string) => `event: run\ndata: ${id}\n\n`
+
 /** 画面の配信（TCP）と制御（Unix ソケット）の要求を処理する。 */
 class Viewer {
-  private readonly tickets = new Map<string, { expires: number; page: string }>()
   private readonly streams = new Set<ServerResponse>()
-  private readonly session = randomBytes(32).toString('hex')
-  private readonly host: string
+  private readonly undelivered = new Set<string>()
   private readonly port: number
-  private readonly root: string
   private readonly stop: () => void
+  private readonly settled = sleep(SETTLE_MS)
+  private openingUntil = 0
   private idle: NodeJS.Timeout | undefined
 
-  constructor(root: string, port: number, stop: () => void) {
-    this.root = root
-    this.host = `github-vrt-${randomBytes(16).toString('hex')}.localhost:${port}`
+  constructor(port: number, stop: () => void) {
     this.port = port
     this.stop = stop
     this.touch()
@@ -82,15 +82,13 @@ class Viewer {
 
   handlePublic(request: IncomingMessage, response: ServerResponse) {
     this.touch()
-    if (request.headers.host !== this.host) return sendHtml(response, 403, renderDenied)
+    if (!this.isTrusted(request)) return send(response, 403)
     if (request.method !== 'GET') return send(response, 405, { Allow: 'GET' })
     if (!request.url?.startsWith('/')) return send(response, 404)
-    const url = new URL(`http://localhost${request.url}`)
-    if (url.pathname === '/open') return this.open(url.searchParams, response)
-    if (!this.hasSession(request)) return sendHtml(response, 403, renderDenied)
-    if (url.pathname === '/events') return this.subscribe(response)
-    if (url.pathname === '/') return this.showLatest(response)
-    const [, id, report] = /^\/runs\/([^/]+)(\/report)?$/.exec(url.pathname) ?? []
+    const { pathname } = new URL(`http://localhost${request.url}`)
+    if (pathname === '/events') return this.subscribe(response)
+    if (pathname === '/') return this.showLatest(response)
+    const [, id, report] = /^\/runs\/([^/]+)(\/report)?$/.exec(pathname) ?? []
     if (!id) return send(response, 404)
     return report ? this.showReport(id, response) : this.showRun(id, response)
   }
@@ -106,46 +104,28 @@ class Viewer {
     if (route !== 'POST /announce') return send(response, 404)
     const { id } = JSON.parse(await readBody(request)) as { id?: unknown }
     if (typeof id !== 'string' || !RUN_ID.test(id)) return send(response, 400)
-    return sendJson(response, this.announce(id))
+    return sendJson(response, await this.announce(id))
   }
 
-  private announce(id: string) {
+  /** ほかの Web サイトからの要求を拒む。リンクをたどって画面を開くことだけは許す。 */
+  private isTrusted({ headers }: IncomingMessage) {
+    if (!HOSTS.some((host) => headers.host === `${host}:${this.port}`)) return false
+    const site = headers['sec-fetch-site']
+    return site === undefined || site === 'same-origin' || site === 'none' || headers['sec-fetch-dest'] === 'document'
+  }
+
+  private async announce(id: string) {
+    if (this.streams.size === 0) await this.settled
     if (this.streams.size > 0) {
-      this.streams.forEach((stream) => stream.write(`event: run\ndata: ${id}\n\n`))
+      this.streams.forEach((stream) => stream.write(runEvent(id)))
       return { delivered: true }
     }
-    const ticket = randomBytes(32).toString('hex')
-    const url = `http://${this.host}/open?ticket=${ticket}&run=${id}`
-    const page = join(this.root, `open-${randomBytes(8).toString('hex')}.html`)
-    writeFileSync(page, renderRedirect(url), { flag: 'wx', mode: 0o600 })
-    this.tickets.set(ticket, { expires: Date.now() + TICKET_MS, page })
-    setTimeout(() => this.discard(ticket), TICKET_MS)
-    return { delivered: false, url, page }
-  }
-
-  private discard(ticket: string) {
-    const issued = this.tickets.get(ticket)
-    if (!issued) return
-    this.tickets.delete(ticket)
-    rmSync(issued.page, { force: true })
-  }
-
-  private open(query: URLSearchParams, response: ServerResponse) {
-    const ticket = query.get('ticket') ?? ''
-    const run = query.get('run') ?? ''
-    const issued = this.tickets.get(ticket)
-    if (!issued || issued.expires < Date.now() || !RUN_ID.test(run)) return sendHtml(response, 403, renderDenied)
-    this.discard(ticket)
-    response.setHeader('Set-Cookie', `${COOKIE}=${this.session}; HttpOnly; SameSite=Strict; Path=/`)
-    sendHtml(response, 200, () => renderRedirect(`/runs/${run}`))
-  }
-
-  private hasSession(request: IncomingMessage) {
-    const expected = Buffer.from(`${COOKIE}=${this.session}`)
-    return (request.headers.cookie ?? '').split(';').some((pair) => {
-      const given = Buffer.from(pair.trim())
-      return given.length === expected.length && timingSafeEqual(given, expected)
-    })
+    if (Date.now() < this.openingUntil) {
+      this.undelivered.add(id)
+      return { delivered: true }
+    }
+    this.openingUntil = Date.now() + OPENING_MS
+    return { delivered: false, url: `http://${HOSTS[0]}:${this.port}/runs/${id}` }
   }
 
   private subscribe(response: ServerResponse) {
@@ -155,7 +135,9 @@ class Viewer {
       oldest!.end('event: retire\ndata: retire\n\n')
     }
     response.writeHead(200, { ...COMMON_HEADERS, 'Content-Type': 'text/event-stream' })
-    response.write(':\n\n')
+    response.write(`retry: ${RECONNECT_MS}\n\n`)
+    this.undelivered.forEach((id) => response.write(runEvent(id)))
+    this.undelivered.clear()
     this.streams.add(response)
     response.on('close', () => {
       this.streams.delete(response)
@@ -281,17 +263,8 @@ async function main() {
   chmodSync(socket, 0o600)
   const identity = identityOf(socket)
 
-  const removeTicketPages = () =>
-    readdirSync(root)
-      .filter((name) => TICKET_PAGE.test(name))
-      .forEach((name) => rmSync(join(root, name), { force: true }))
-  removeTicketPages()
-
   const stop = () => {
-    if (identityOf(socket) === identity) {
-      removeTicketPages()
-      rmSync(socket, { force: true })
-    }
+    if (identityOf(socket) === identity) rmSync(socket, { force: true })
     process.exit(0)
   }
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, stop)
@@ -301,7 +274,7 @@ async function main() {
     rmSync(socket, { force: true })
     throw error
   })
-  const viewer = new Viewer(root, port, stop)
+  const viewer = new Viewer(port, stop)
   const fail = (response: ServerResponse) => (response.headersSent ? response.end() : send(response, 500))
   for (const server of Object.values(servers)) {
     server.on('request', (request, response) => {

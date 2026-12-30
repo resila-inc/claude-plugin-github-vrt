@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { connect, createServer as createTcpServer } from 'node:net'
@@ -20,11 +20,8 @@ const root = mkdtempSync(path.join(tmpdir(), 'sv-'))
 
 const fakeBin = path.join(root, 'bin')
 mkdirSync(fakeBin)
-const FROM_PAGE = `sed -n 's/.*url=\\(http[^"]*\\)".*/\\1/p' "$1" | sed 's/&amp;/\\&/g' >> "$FAKE_LOG"`
-const FROM_STDIN = `sed -n 's/^open location "\\(.*\\)"$/\\1/p' >> "$FAKE_LOG"`
-const LAUNCHERS = { browser: FROM_PAGE, 'xdg-open': FROM_PAGE, osascript: FROM_STDIN }
-for (const [name, record] of Object.entries(LAUNCHERS)) {
-  writeFileSync(path.join(fakeBin, name), `#!/bin/sh\necho "$*" >> "$FAKE_LOG.args"\n${record}\n`)
+for (const name of ['browser', 'open', 'xdg-open']) {
+  writeFileSync(path.join(fakeBin, name), '#!/bin/sh\necho "$1" >> "$FAKE_LOG"\n')
   chmodSync(path.join(fakeBin, name), 0o755)
 }
 const clean = Object.fromEntries(
@@ -49,6 +46,7 @@ const environment = (state, extra = {}) => ({
   GITHUB_VRT_STATE_DIR: state,
   GITHUB_VRT_BROWSER: path.join(fakeBin, 'browser'),
   GITHUB_VRT_IDLE_MS: '60000',
+  GITHUB_VRT_SETTLE_MS: '100',
   FAKE_LOG: `${state}.log`,
   ...extra,
 })
@@ -118,10 +116,9 @@ const statusOf = async (state) => {
   }
 }
 
-const hosts = new Map()
-const hostOf = (port) => hosts.get(port) ?? `github-vrt.localhost:${port}`
-const get = (port, url, { cookie, host = hostOf(port), method = 'GET' } = {}) =>
-  http({ host: '127.0.0.1', port, path: url, method, headers: { Host: host, ...(cookie && { Cookie: cookie }) } })
+const hostOf = (port) => `github-vrt.localhost:${port}`
+const get = (port, url, { host = hostOf(port), method = 'GET', headers = {} } = {}) =>
+  http({ host: '127.0.0.1', port, path: url, method, headers: { Host: host, ...headers } })
 
 const serversOf = (state) =>
   execFileSync('ps', ['axeww', '-o', 'command='], { encoding: 'utf8', maxBuffer: 1 << 28 })
@@ -136,20 +133,7 @@ async function until(check, limit = 8000) {
   }
 }
 
-/** 偽ブラウザに渡った URL を開き、cookie を受け取る。 */
-async function signIn(url) {
-  const { port, host, pathname, search } = new URL(url)
-  hosts.set(Number(port), host)
-  const response = await get(Number(port), pathname + search)
-  assert.equal(response.status, 200)
-  return { port: Number(port), cookie: response.headers['set-cookie'][0].split(';')[0], response, url }
-}
-
-async function ticketFor(state, id) {
-  const { url } = JSON.parse((await control(state, 'POST', '/announce', JSON.stringify({ id }))).body)
-  hosts.set(Number(new URL(url).port), new URL(url).host)
-  return url
-}
+const portOf = async (state) => (await statusOf(state)).port
 
 function serve(state, { env = {}, nodeArgs = [] } = {}) {
   mkdirSync(state, { recursive: true })
@@ -164,9 +148,9 @@ const started = async (state, options) => {
   return child
 }
 
-function subscribe({ port, cookie }) {
+function subscribe(port) {
   const stream = { text: '', ended: false }
-  const client = request({ agent: false, host: '127.0.0.1', port, path: '/events', headers: { Host: hostOf(port), Cookie: cookie } })
+  const client = request({ agent: false, host: '127.0.0.1', port, path: '/events', headers: { Host: hostOf(port) } })
   stream.ready = new Promise((resolve) =>
     client.on('response', (response) => {
       response.on('data', (data) => {
@@ -207,66 +191,79 @@ describe('--save --open', () => {
     const result = await compare(state)
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /^表示: ブラウザで開きました$/m)
-    assert.doesNotMatch(result.stdout + result.stderr, /ticket/)
-    assert.equal(opened(state).length, 1)
-    assert.match(opened(state)[0], /^http:\/\/github-vrt-[0-9a-f]{32}\.localhost:\d+\/open\?ticket=[0-9a-f]{64}&run=/)
+    const port = await portOf(state)
+    assert.deepEqual(opened(state), [`http://github-vrt.localhost:${port}/runs/${result.id}`])
 
-    const { port, cookie, response } = await signIn(opened(state)[0])
-    assert.match(response.body, new RegExp(`content="0;url=/runs/${result.id}"`))
-    assert.match(response.headers['set-cookie'][0], /^github_vrt=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=\/$/)
-
-    const page = await get(port, `/runs/${result.id}`, { cookie })
+    const page = await get(port, `/runs/${result.id}`)
     assert.equal(page.status, 200)
     assert.match(page.headers['content-security-policy'], /^default-src 'none'; style-src 'nonce-[^']+'; script-src 'nonce-[^']+'; frame-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'$/)
     assert.match(page.body, new RegExp(`<iframe src="/runs/${result.id}/report#title" sandbox="allow-scripts" title="VRT の比較レポート">`))
 
-    const report = await get(port, `/runs/${result.id}/report`, { cookie })
+    const report = await get(port, `/runs/${result.id}/report`)
     assert.equal(report.status, 200)
     assert.equal(report.body, readFileSync(result.out, 'utf8'))
     assert.match(report.headers['content-security-policy'], /^sandbox allow-scripts; default-src 'none';.*connect-src 'none'; frame-ancestors 'self'$/)
-    for (const { headers } of [response, page, report, await get(port, '/', {})]) {
+    const root = await get(port, '/')
+    assert.deepEqual([root.status, root.headers.location], [303, `/runs/${result.id}`])
+    for (const { headers } of [page, report, root]) {
       assert.deepEqual(
         [headers['cache-control'], headers['x-content-type-options'], headers['referrer-policy'], headers['cross-origin-resource-policy']],
         ['no-store', 'nosniff', 'no-referrer', 'same-origin'],
       )
+      assert.equal(headers['access-control-allow-origin'], undefined)
     }
-    const root = await get(port, '/', { cookie })
-    assert.deepEqual([root.status, root.headers.location], [303, `/runs/${result.id}`])
   })
 
   test('画面がつながっていればブラウザを開かず、新着を配って一覧に並べる', async () => {
     const state = stateOf()
     const before = await compare(state)
-    const session = await signIn(opened(state)[0])
-    const stream = subscribe(session)
+    const port = await portOf(state)
+    const stream = subscribe(port)
     await stream.ready
     const result = await compare(state, { repo: second })
     assert.match(result.stdout, /^表示: 開いている一覧画面に新着を出しました$/m)
     assert.equal(opened(state).length, 1)
     await until(() => stream.text.includes(`event: run\ndata: ${result.id}\n\n`))
-    const page = await get(session.port, `/runs/${before.id}`, { cookie: session.cookie })
+    const page = await get(port, `/runs/${before.id}`)
     assert.deepEqual(linksIn(page.body), [result.id, before.id])
   })
 
-  test('同時に 3 件実行しても、サーバーは 1 つで 3 件とも知らせられる', async () => {
+  test('画面が無いときに同時に 3 件実行しても、サーバーもタブも 1 つで、残りは新着として届く', async () => {
     const state = stateOf()
     const results = await Promise.all([first, second, elsewhere].map((repo) => compare(state, { repo })))
-    for (const result of results) assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
-    const urls = opened(state)
-    assert.equal(urls.length, 3)
-    const { port } = await statusOf(state)
-    assert.deepEqual(urls.map((url) => Number(new URL(url).port)), [port, port, port])
+    for (const result of results) assert.match(result.stdout, /^表示: /m, result.stderr)
+    assert.equal(opened(state).length, 1)
     await until(() => serversOf(state).length === 1)
-    for (const url of urls) await signIn(url)
+    const waiting = results.map(({ id }) => id).filter((id) => !opened(state)[0].endsWith(id))
+    const stream = subscribe(await portOf(state))
+    await until(() => waiting.every((id) => stream.text.includes(`event: run\ndata: ${id}\n\n`)))
+    const later = subscribe(await portOf(state))
+    await later.ready
+    await sleep(100)
+    assert.doesNotMatch(later.text, /event: run/)
+  })
+
+  test('サーバーが入れ替わっても、つなぎ直した画面に新着を出し、タブを開かない', async () => {
+    const state = stateOf()
+    await started(state)
+    await control(state, 'POST', '/shutdown')
+    await until(async () => !(await statusOf(state)))
+    const running = compare(state, { env: { GITHUB_VRT_SETTLE_MS: '' } })
+    await until(() => statusOf(state))
+    const stream = subscribe(await portOf(state))
+    const result = await running
+    assert.match(result.stdout, /^表示: 開いている一覧画面に新着を出しました$/m, result.stderr)
+    assert.deepEqual(opened(state), [])
+    assert.ok(stream.text.includes(result.id))
   })
 
   test('開いている画面は 4 本までで、5 本目が来たら最も古い画面を退ける', async () => {
     const state = stateOf()
     await compare(state)
-    const session = await signIn(opened(state)[0])
+    const port = await portOf(state)
     const streams = []
     for (const _ of Array(5).keys()) {
-      streams.push(subscribe(session))
+      streams.push(subscribe(port))
       await streams.at(-1).ready
     }
     await until(() => streams[0].ended)
@@ -276,37 +273,36 @@ describe('--save --open', () => {
 })
 
 describe('読み取りの保護', () => {
-  test('cookie・Host・チケット・メソッド・id のどれかが違えば、保存した内容を返さない', async () => {
+  test('ほかの Web サイトからの要求と、別のホスト名での要求には、保存した内容を返さない', async () => {
     const state = stateOf()
     const result = await compare(state, { title: 'secret-title' })
-    const url = opened(state)[0]
-    const { port, cookie } = await signIn(url)
-    const paths = ['/', `/runs/${result.id}`, `/runs/${result.id}/report`, '/events']
+    const port = await portOf(state)
     const denied = []
-    for (const target of paths) {
-      denied.push(await get(port, target))
-      denied.push(await get(port, target, { cookie: `github_vrt=${'0'.repeat(64)}` }))
-      for (const host of [`127.0.0.1:${port}`, `evil.example:${port}`, 'evil.example', `localhost:${port}`, `github-vrt.localhost:${port}`]) {
-        denied.push(await get(port, target, { cookie, host }))
+    for (const target of ['/', `/runs/${result.id}`, `/runs/${result.id}/report`, '/events']) {
+      for (const host of [`evil.example:${port}`, 'evil.example', `github-vrt.localhost:${port + 1}`]) {
+        denied.push(await get(port, target, { host }))
+      }
+      for (const site of ['cross-site', 'same-site']) {
+        for (const dest of ['empty', 'iframe', 'script', 'image']) {
+          denied.push(await get(port, target, { headers: { 'Sec-Fetch-Site': site, 'Sec-Fetch-Dest': dest } }))
+        }
       }
     }
-    denied.push(await get(port, new URL(url).pathname + new URL(url).search))
-    denied.push(await get(port, `/open?ticket=${'0'.repeat(64)}&run=${result.id}`))
     for (const response of denied) {
       assert.equal(response.status, 403)
       assert.doesNotMatch(response.body, /secret-title|acme/)
-      assert.equal(response.headers['set-cookie'], undefined)
     }
-    const fresh = new URL(await ticketFor(state, result.id))
-    assert.equal((await get(port, fresh.pathname + fresh.search, { host: `127.0.0.1:${port}` })).status, 403)
+    for (const host of [`localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`]) {
+      assert.equal((await get(port, `/runs/${result.id}`, { host })).status, 200, host)
+    }
+    const link = { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Dest': 'document' }
+    assert.equal((await get(port, `/runs/${result.id}`, { headers: link })).status, 200)
 
-    assert.equal((await get(port, '/', { cookie, method: 'POST' })).status, 405)
-    for (const target of ['/announce', '/shutdown']) {
-      assert.equal((await get(port, target, { cookie, method: 'POST' })).status, 405)
+    for (const target of ['/', '/announce', '/shutdown']) {
+      assert.equal((await get(port, target, { method: 'POST' })).status, 405)
     }
     for (const target of ['/announce', '/shutdown', '/status', '/runs/..%2f..', '/runs/../../server.sock', '/runs/x', `/runs/${result.id}/run.json`]) {
-      const response = await get(port, target, { cookie })
-      assert.equal(response.status, 404, target)
+      assert.equal((await get(port, target)).status, 404, target)
     }
     assert.ok(await statusOf(state))
   })
@@ -314,24 +310,11 @@ describe('読み取りの保護', () => {
   test('保存の形式でない名前のディレクトリは、中身が揃っていても返さない', async () => {
     const state = stateOf()
     const result = await compare(state)
-    const { port, cookie } = await signIn(opened(state)[0])
+    const port = await portOf(state)
     execFileSync('cp', ['-R', path.join(state, 'runs', result.id), path.join(state, 'runs', 'handmade')])
     for (const target of ['/runs/handmade', '/runs/handmade/report']) {
-      assert.equal((await get(port, target, { cookie })).status, 404, target)
+      assert.equal((await get(port, target)).status, 404, target)
     }
-    const ticket = new URL(await ticketFor(state, result.id))
-    ticket.searchParams.set('run', '../handmade')
-    assert.equal((await get(port, ticket.pathname + ticket.search)).status, 403)
-  })
-
-  test('チケットは 60 秒で使えなくなる', async () => {
-    const state = stateOf()
-    const later = 'const now = Date.now; process.on("SIGUSR2", () => { Date.now = () => now() + 61000 })'
-    const child = await started(state, { nodeArgs: ['--import', `data:text/javascript,${encodeURIComponent(later)}`] })
-    const url = new URL(await ticketFor(state, '20260101T000000000Z-00000000'))
-    child.kill('SIGUSR2')
-    await sleep(200)
-    assert.equal((await get(Number(url.port), url.pathname + url.search)).status, 403)
   })
 
   test('待ち受けはループバックだけで、状態は本人だけが読める', async () => {
@@ -351,11 +334,10 @@ describe('読み取りの保護', () => {
       })
       assert.equal(reached, false, host)
     }
-    const { page } = JSON.parse((await control(state, 'POST', '/announce', '{"id":"20260101T000000000Z-00000000"}')).body)
     const mode = (file) => statSync(file).mode & 0o777
     assert.deepEqual(
-      [mode(state), mode(socketOf(state)), mode(page)],
-      [0o700, 0o600, 0o600],
+      [mode(state), mode(socketOf(state))],
+      [0o700, 0o600],
     )
   })
 })
@@ -407,7 +389,7 @@ describe('サーバーの起動と終了', () => {
       const state = stateOf()
       await compare(state, { script: old })
       const results = await Promise.all([VRT, old, VRT, old, VRT, VRT].map((script) => compare(state, { script })))
-      for (const result of results) assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
+      for (const result of results) assert.match(result.stdout, /^表示: /m, result.stderr)
       await until(() => serversOf(state).length === 1)
     }
   })
@@ -423,7 +405,6 @@ describe('サーバーの起動と終了', () => {
     assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
     const { port } = await statusOf(state)
     assert.ok(port > 47833)
-    await signIn(opened(state)[0])
   })
 
   test('::1 だけを無関係のプログラムが使っているポートは避け、両方のアドレスを自分で押さえる', { skip: !hasIpv6 }, async () => {
@@ -440,7 +421,7 @@ describe('サーバーの起動と終了', () => {
     const { port } = await statusOf(state)
     assert.notEqual(port, usual)
     for (const host of ['127.0.0.1', '::1']) {
-      assert.equal((await http({ host, port, path: '/', headers: { Host: hostOf(port) } })).status, 403, host)
+      assert.equal((await http({ host, port, path: '/', headers: { Host: hostOf(port) } })).status, 200, host)
     }
   })
 
@@ -452,28 +433,23 @@ describe('サーバーの起動と終了', () => {
     assert.doesNotMatch(server, /SAMPLE_CREDENTIAL/)
   })
 
-  test('強制終了で server.sock が残っていても起動でき、前のアドレスと cookie は使えない', async () => {
+  test('強制終了で server.sock が残っていても起動でき、同じ URL で見られる', async () => {
     const state = stateOf()
     const child = await started(state)
-    const id = '20260101T000000000Z-00000000'
-    const { cookie, port: before } = await signIn(await ticketFor(state, id))
-    const host = hostOf(before)
+    const before = await portOf(state)
     child.kill('SIGKILL')
     await new Promise((resolve) => child.on('exit', resolve))
     assert.ok(existsSync(socketOf(state)))
     const result = await compare(state)
     assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
-    const session = await signIn(opened(state)[0])
-    const target = `/runs/${result.id}`
-    assert.equal((await get(session.port, target, session)).status, 200)
-    assert.equal((await get(session.port, target, { cookie })).status, 403)
-    assert.equal((await get(session.port, target, { cookie: session.cookie, host })).status, 403)
+    assert.equal(await portOf(state), before)
+    assert.equal((await get(before, `/runs/${result.id}`)).status, 200)
   })
 
   test('画面も要求も無い状態が続くと終了し、画面があるうちは残る', async () => {
     const state = stateOf()
     const child = await started(state, { env: { GITHUB_VRT_IDLE_MS: '1000' } })
-    const stream = subscribe(await signIn(await ticketFor(state, '20260101T000000000Z-00000000')))
+    const stream = subscribe(await portOf(state))
     await stream.ready
     await sleep(2000)
     assert.equal(child.exitCode, null)
@@ -499,8 +475,8 @@ describe('画面の内容', () => {
     const withPr = await compare(state, { args: ['--open', '--pr', '12'] })
     const withoutPr = await compare(state, { repo: second, args: [] })
     const other = await compare(state, { repo: elsewhere, args: [] })
-    const { port, cookie } = await signIn(opened(state)[0])
-    const linksOf = async (result) => externalLinksIn((await get(port, `/runs/${result.id}`, { cookie })).body)
+    const port = await portOf(state)
+    const linksOf = async (result) => externalLinksIn((await get(port, `/runs/${result.id}`)).body)
     const one = 'https://github.com/acme/first'
     const two = 'https://github.com/acme/second'
     assert.deepEqual(await linksOf(withPr), [
@@ -521,8 +497,8 @@ describe('画面の内容', () => {
     const broken = path.join(state, 'runs', '20260101T000000000Z-11111111')
     mkdirSync(broken)
     writeFileSync(path.join(broken, 'run.json'), '{')
-    const { port, cookie } = await signIn(opened(state)[0])
-    const page = await get(port, `/runs/${result.id}`, { cookie })
+    const port = await portOf(state)
+    const page = await get(port, `/runs/${result.id}`)
     assert.doesNotMatch(page.body, /<img src=x/)
     assert.match(page.body, /<b>&lt;img src=x onerror=alert\(1\)&gt;&quot;<\/b>/)
     assert.match(page.body, /読めません: run\.json を読めません/)
@@ -531,7 +507,7 @@ describe('画面の内容', () => {
       ['20260101T000000000Z-11111111', 'この比較を読めません: run.json を読めません'],
       ['20260101T000000000Z-22222222', 'この比較は残っていません。新しい結果に置き換わったか、保存の上限を超えました'],
     ]) {
-      const gone = await get(port, `/runs/${id}`, { cookie })
+      const gone = await get(port, `/runs/${id}`)
       assert.equal(gone.status, 404)
       assert.ok(gone.body.includes(notice), notice)
       assert.deepEqual(linksIn(gone.body), [result.id])
@@ -541,8 +517,8 @@ describe('画面の内容', () => {
   test('比較が 0 件なら、その旨を出す', async () => {
     const state = stateOf()
     await started(state)
-    const { port, cookie } = await signIn(await ticketFor(state, '20260101T000000000Z-00000000'))
-    const page = await get(port, '/', { cookie })
+    const port = await portOf(state)
+    const page = await get(port, '/')
     assert.equal(page.status, 200)
     assert.match(page.body, /表示できる比較がありません/)
   })
@@ -555,19 +531,14 @@ describe('--open を使えない場合', () => {
       const result = await compare(state, { env: { GITHUB_VRT_BROWSER: command } })
       assert.equal(result.status, 0)
       assert.match(result.stderr, /^表示に失敗: /m)
-      assert.doesNotMatch(result.stdout + result.stderr, /ticket/)
     })
   }
 
-  test('既定のコマンドで開くとき、URL を引数に載せず、受け渡しのファイルを残さない', async () => {
+  test('GITHUB_VRT_BROWSER が無ければ、既定のコマンドに URL を渡す', async () => {
     const state = stateOf()
     const result = await compare(state, { env: { GITHUB_VRT_BROWSER: '' } })
     assert.match(result.stdout, /^表示: ブラウザで開きました$/m, result.stderr)
-    assert.doesNotMatch(readFileSync(`${state}.log.args`, 'utf8'), /ticket|localhost/)
-    const pages = () => readdirSync(state).filter((name) => name.endsWith('.html'))
-    assert.equal(pages().length, 1)
-    await signIn(opened(state)[0])
-    assert.deepEqual(pages(), [])
+    assert.deepEqual(opened(state), [`http://${hostOf(await portOf(state))}/runs/${result.id}`])
   })
 
   test('--save が無ければ、比較の前に失敗する', async () => {

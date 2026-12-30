@@ -473,21 +473,8 @@ describe('ローカルの一覧画面', () => {
       client.end()
     })
 
-  const signIn = async (id) => {
-    const context = await shared.browser.newContext()
-    const page = await context.newPage()
-    await page.goto(`file://${readFileSync(log, 'utf8').trim().split('\n').at(-1)}`)
-    await page.waitForURL(`**/runs/${id}`)
-    await page.locator('iframe').waitFor()
-    shared.cookies = await context.cookies()
-    shared.base = new URL(page.url()).origin
-    await context.close()
-    shared.url = `${shared.base}/runs/${id}`
-  }
-
   const openViewer = async (width, height = 900) => {
     const context = await shared.browser.newContext({ viewport: { width, height } })
-    await context.addCookies(shared.cookies)
     const page = await context.newPage()
     page.setDefaultTimeout(5000)
     const problems = []
@@ -516,7 +503,8 @@ describe('ローカルの一覧画面', () => {
     shared.second = repository('second')
     shared.id = publish(shared.first, '最初の比較')
     shared.browser = await chromium.launch()
-    await signIn(shared.id)
+    shared.url = readFileSync(log, 'utf8').trim()
+    shared.base = new URL(shared.url).origin
   })
   after(async () => {
     await shared.browser?.close()
@@ -602,7 +590,6 @@ describe('ローカルの一覧画面', () => {
 
   it('通知の接続ができる前に保存された比較も、新着として出す', async () => {
     const context = await shared.browser.newContext({ viewport: { width: 1440, height: 900 } })
-    await context.addCookies(shared.cookies)
     const page = await context.newPage()
     await page.route('**/events', async (route) => {
       publish(shared.second, '接続前の比較')
@@ -649,34 +636,61 @@ describe('ローカルの一覧画面', () => {
     for (const opened of [{ context }, ...others]) await opened.context.close()
   })
 
-  it('cookie は localhost の別のポートには渡らない', async () => {
-    const received = []
-    const other = createServer((incoming, response) => {
-      received.push(incoming.headers.cookie)
-      response.end('ok')
-    })
+  it('ほかの Web サイトからは、読み取りも埋め込みもできない', async () => {
+    const other = createServer((_, response) => response.setHeader('Content-Type', 'text/html').end('<title>other</title>'))
     await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve))
     const { context, page } = await openViewer(1440)
-    await page.goto(`http://localhost:${other.address().port}/`)
-    assert.equal(received[0], undefined)
+    for (const host of ['localhost', '127.0.0.1', 'other.localhost']) {
+      await page.goto(`http://${host}:${other.address().port}/`)
+      const outcome = await page.evaluate(async (base) => {
+        const read = await fetch(base).then(() => 'read', () => 'blocked')
+        const opaque = await fetch(base, { mode: 'no-cors' }).then(({ type }) => type, () => 'blocked')
+        const events = await new Promise((resolve) => {
+          const source = new EventSource(base + '/events')
+          source.onopen = () => resolve('open')
+          source.onerror = () => resolve('blocked')
+        })
+        return [read, opaque, events]
+      }, shared.base)
+      assert.deepEqual(outcome, ['blocked', 'blocked', 'blocked'], host)
+      const [framed] = await Promise.all([
+        page.waitForResponse((response) => response.url().startsWith(shared.base)),
+        page.evaluate((url) => {
+          const frame = document.createElement('iframe')
+          frame.src = url
+          document.body.append(frame)
+        }, shared.url),
+      ])
+      assert.equal(framed.status(), 403, host)
+    }
     await context.close()
     other.close()
   })
 
-  it('サーバーが入れ替わったら、古い画面にその旨を出す', async () => {
+  it('複数の新着は件数にまとめ、一覧を開ける', async () => {
     const { context, page } = await openViewer(1440)
-    await control('POST', '/shutdown')
-    const id = publish(shared.second, '入れ替え後の比較')
-    await signIn(id)
-    await page.getByRole('status').getByText('サーバーが止まったか入れ替わったため').waitFor({ timeout: 15000 })
-    assert.equal(await page.getByRole('status').getByText('サーバーが止まったか').count(), 1)
+    const status = page.getByRole('status')
+    publish(shared.second, '新着の一つ目')
+    await status.getByText('新しい比較: 新着の一つ目').waitFor()
+    publish(repository('grouped'), '新着の二つ目')
+    await status.getByText('新しい比較 2 件').waitFor()
+    await status.getByRole('button', { name: '一覧を見る' }).click()
+    assert.equal(await page.locator('#runs').isVisible(), true)
+    assert.equal(await page.locator('.badge:visible').count(), 2)
+    assert.equal(await page.locator('.toast').isVisible(), false)
     await context.close()
   })
 
-  it('サーバーが止まったままでも、古い画面にその旨を出す', async () => {
+  it('サーバーが止まったらその旨を出し、次の比較でつなぎ直して新着を出す', async () => {
     const { context, page } = await openViewer(1440)
+    const status = page.getByRole('status')
+    const before = readFileSync(log, 'utf8')
     await control('POST', '/shutdown')
-    await page.getByRole('status').getByText('サーバーが止まったか入れ替わったため').waitFor({ timeout: 15000 })
+    await status.getByText('サーバーが止まっています').waitFor({ timeout: 15000 })
+    publish(shared.second, '入れ替え後の比較')
+    await status.getByText('新しい比較: 入れ替え後の比較').waitFor()
+    assert.equal(await status.getByText('サーバーが止まっています').count(), 0)
+    assert.equal(readFileSync(log, 'utf8'), before)
     await context.close()
   })
 })

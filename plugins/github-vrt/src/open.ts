@@ -21,7 +21,7 @@ type Reply = { status: number; body: string }
 
 const requestControl = (method: 'GET' | 'POST', path: string, payload?: object) =>
   new Promise<Reply | undefined>((done) => {
-    const client = request({ socketPath: socketPath(), method, path, agent: false, timeout: 2000 }, (response) => {
+    const client = request({ socketPath: socketPath(), method, path, agent: false, timeout: 5000 }, (response) => {
       const chunks: Buffer[] = []
       response.on('data', (chunk: Buffer) => chunks.push(chunk))
       response.on('end', () => done({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString() }))
@@ -52,7 +52,7 @@ const waitUntil = async (isDone: () => Promise<boolean>, deadline = Date.now() +
   return waitUntil(isDone, deadline)
 }
 
-const SERVER_ENV = ['PATH', 'HOME', 'TZ', 'LANG', 'GITHUB_VRT_IDLE_MS']
+const SERVER_ENV = ['PATH', 'HOME', 'TZ', 'LANG', 'GITHUB_VRT_IDLE_MS', 'GITHUB_VRT_SETTLE_MS']
 
 /** サーバーに渡す環境変数。 */
 const serverEnv = () => Object.fromEntries(SERVER_ENV.map((name) => [name, process.env[name]]))
@@ -92,27 +92,15 @@ const ensureServer = async () => {
   }
 }
 
-type Destination = { url: string; page: string }
-
-/** 開くコマンド。url は引数に含めない。 */
-const launcherOf = ({ url, page }: Destination) => {
-  const custom = process.env.GITHUB_VRT_BROWSER
-  if (custom) return { command: custom, args: [page], input: '' }
-  if (process.platform !== 'darwin') return { command: 'xdg-open', args: [page], input: '' }
-  return { command: 'osascript', args: ['-'], input: `open location "${url}"\n` }
-}
-
 /** 既定のブラウザで開く。一定時間内に失敗しなければ成功とみなす。 */
-const launchBrowser = (destination: Destination) =>
+const launchBrowser = (url: string) =>
   new Promise<void>((done, reject) => {
-    const { command, args, input } = launcherOf(destination)
-    const child = spawn(command, args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'] })
+    const command = process.env.GITHUB_VRT_BROWSER || (process.platform === 'darwin' ? 'open' : 'xdg-open')
+    const child = spawn(command, [url], { detached: true, stdio: 'ignore' })
     const timer = setTimeout(() => {
       child.unref()
       done()
     }, WAIT_MS)
-    child.stdin.on('error', () => {})
-    child.stdin.end(input)
     child.on('error', (cause) => {
       clearTimeout(timer)
       const message = `ブラウザを開くコマンド（${command}）を実行できません。GITHUB_VRT_BROWSER に実行ファイルを指定してください`
@@ -141,11 +129,11 @@ export async function openRun(id: string) {
     return
   }
   const reply = await announce(id)
-  const result = JSON.parse(reply.body) as { delivered: true } | ({ delivered: false } & Destination)
+  const result = JSON.parse(reply.body) as { delivered: true } | { delivered: false; url: string }
   if (result.delivered) {
     console.log('表示: 開いている一覧画面に新着を出しました')
     return
   }
-  await launchBrowser(result)
+  await launchBrowser(result.url)
   console.log('表示: ブラウザで開きました')
 }

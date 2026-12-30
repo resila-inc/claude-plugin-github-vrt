@@ -2588,7 +2588,7 @@ var SOCKET_PATH_LIMIT = 103;
 var WAIT_MS = 5e3;
 var POLL_MS = 50;
 var requestControl = (method, path, payload) => new Promise((done) => {
-  const client = request({ socketPath: socketPath(), method, path, agent: false, timeout: 2e3 }, (response) => {
+  const client = request({ socketPath: socketPath(), method, path, agent: false, timeout: 5e3 }, (response) => {
     const chunks = [];
     response.on("data", (chunk) => chunks.push(chunk));
     response.on("end", () => done({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString() }));
@@ -2614,7 +2614,7 @@ var waitUntil = async (isDone, deadline = Date.now() + WAIT_MS) => {
   await sleep(POLL_MS);
   return waitUntil(isDone, deadline);
 };
-var SERVER_ENV = ["PATH", "HOME", "TZ", "LANG", "GITHUB_VRT_IDLE_MS"];
+var SERVER_ENV = ["PATH", "HOME", "TZ", "LANG", "GITHUB_VRT_IDLE_MS", "GITHUB_VRT_SETTLE_MS"];
 var serverEnv = () => Object.fromEntries(SERVER_ENV.map((name) => [name, process.env[name]]));
 var startServer = () => {
   const root = resolve(stateDir());
@@ -2650,23 +2650,13 @@ var ensureServer = async () => {
     throw new Error("\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093\u3002\u30DD\u30FC\u30C8 47831\u301C47835 \u304C\u7A7A\u3044\u3066\u3044\u308B\u304B\u78BA\u304B\u3081\u3066\u304F\u3060\u3055\u3044");
   }
 };
-var launcherOf = ({ url, page }) => {
-  const custom = process.env.GITHUB_VRT_BROWSER;
-  if (custom) return { command: custom, args: [page], input: "" };
-  if (process.platform !== "darwin") return { command: "xdg-open", args: [page], input: "" };
-  return { command: "osascript", args: ["-"], input: `open location "${url}"
-` };
-};
-var launchBrowser = (destination) => new Promise((done, reject) => {
-  const { command, args, input } = launcherOf(destination);
-  const child = spawn(command, args, { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+var launchBrowser = (url) => new Promise((done, reject) => {
+  const command = process.env.GITHUB_VRT_BROWSER || (process.platform === "darwin" ? "open" : "xdg-open");
+  const child = spawn(command, [url], { detached: true, stdio: "ignore" });
   const timer = setTimeout(() => {
     child.unref();
     done();
   }, WAIT_MS);
-  child.stdin.on("error", () => {
-  });
-  child.stdin.end(input);
   child.on("error", (cause) => {
     clearTimeout(timer);
     const message = `\u30D6\u30E9\u30A6\u30B6\u3092\u958B\u304F\u30B3\u30DE\u30F3\u30C9\uFF08${command}\uFF09\u3092\u5B9F\u884C\u3067\u304D\u307E\u305B\u3093\u3002GITHUB_VRT_BROWSER \u306B\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044`;
@@ -2697,7 +2687,7 @@ async function openRun(id) {
     console.log("\u8868\u793A: \u958B\u3044\u3066\u3044\u308B\u4E00\u89A7\u753B\u9762\u306B\u65B0\u7740\u3092\u51FA\u3057\u307E\u3057\u305F");
     return;
   }
-  await launchBrowser(result);
+  await launchBrowser(result.url);
   console.log("\u8868\u793A: \u30D6\u30E9\u30A6\u30B6\u3067\u958B\u304D\u307E\u3057\u305F");
 }
 
@@ -3087,8 +3077,8 @@ p.notice { max-width: 640px; color: var(--muted); }
 }
 .toast:not(:has(#status > *)) { display: none; }
 #status { display: grid; gap: 4px; min-width: 0; }
-.toast a { color: inherit; font-weight: 600; }
-.toast button { padding: 4px; border-radius: 4px; }
+.toast a, #status button { justify-self: start; color: inherit; font-weight: 600; text-decoration: underline; }
+.toast > button { padding: 4px; border-radius: 4px; }
 .toast :focus-visible { outline-color: currentColor; }
 @media (max-width: 799.98px) {
   header { flex-direction: column; align-items: stretch; padding: 8px; }

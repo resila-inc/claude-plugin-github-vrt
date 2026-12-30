@@ -156,8 +156,8 @@ p.notice { max-width: 640px; color: var(--muted); }
 }
 .toast:not(:has(#status > *)) { display: none; }
 #status { display: grid; gap: 4px; min-width: 0; }
-.toast a { color: inherit; font-weight: 600; }
-.toast button { padding: 4px; border-radius: 4px; }
+.toast a, #status button { justify-self: start; color: inherit; font-weight: 600; text-decoration: underline; }
+.toast > button { padding: 4px; border-radius: 4px; }
 .toast :focus-visible { outline-color: currentColor; }
 @media (max-width: 799.98px) {
   header { flex-direction: column; align-items: stretch; padding: 8px; }
@@ -196,10 +196,6 @@ const header = document.querySelector('header')
 new ResizeObserver(() => {
   document.documentElement.style.setProperty('--top', header.offsetHeight + 'px')
 }).observe(header)
-document.querySelector('.toast button').addEventListener('click', () => {
-  status.replaceChildren()
-  toggle.focus()
-})
 
 const UNITS = [['day', 86400], ['hour', 3600], ['minute', 60]]
 const relative = new Intl.RelativeTimeFormat('ja-JP', { numeric: 'auto' })
@@ -246,73 +242,79 @@ const textElement = (name, text) => {
 
 const idsIn = (root) => [...root.querySelectorAll('a')].map((link) => link.dataset.id)
 
-const refresh = async () => {
+const notices = new Map()
+const notify = (key, ...elements) => {
+  if (elements.length > 0) notices.set(key, elements)
+  if (elements.length === 0) notices.delete(key)
+  status.replaceChildren(...[...notices.values()].flat())
+}
+document.querySelector('.toast > button').addEventListener('click', () => {
+  notices.clear()
+  notify('news')
+  toggle.focus()
+})
+
+const announceNews = () => {
+  const links = [...list.querySelectorAll('a')].filter((link) => fresh.has(link.dataset.id))
+  if (links.length === 0) return notify('news')
+  if (links.length === 1) {
+    const link = textElement('a', '開く')
+    link.href = links[0].getAttribute('href')
+    return notify('news', textElement('span', '新しい比較: ' + links[0].querySelector('b').textContent), link)
+  }
+  const button = textElement('button', '一覧を見る')
+  button.type = 'button'
+  button.addEventListener('click', () => {
+    notify('news')
+    setOpen(true)
+    links[0].focus()
+  })
+  notify('news', textElement('span', '新しい比較 ' + links.length + ' 件'), button)
+}
+
+const refresh = async (announced) => {
   const template = document.createElement('template')
   template.innerHTML = await (await fetch(location.pathname)).text()
   const next = template.content.getElementById('run-list')
   if (!next) return
   const known = new Set(idsIn(list))
-  const added = idsIn(next).filter((id) => !known.has(id))
+  const added = idsIn(next).filter((id) => id !== current && (id === announced || !known.has(id)))
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : undefined
   list.replaceChildren(...next.children)
   if (focused) linkOf(focused)?.focus({ preventScroll: true })
   added.forEach((id) => fresh.add(id))
   remember()
   decorate()
-  const messages = []
-  const newest = added.length > 0 ? linkOf(added[0]) : undefined
-  if (newest) {
-    const link = textElement('a', '開く')
-    link.href = newest.getAttribute('href')
-    messages.push(textElement('span', '新しい比較: ' + newest.querySelector('b').textContent), link)
-  }
-  if (current && !linkOf(current)) messages.push(textElement('span', 'この比較は一覧から消えました。新しい結果に置き換わったか、保存の上限を超えました'))
-  if (messages.length > 0) status.replaceChildren(...messages)
+  if (added.length > 0) announceNews()
+  if (current && !linkOf(current)) notify('gone', textElement('span', 'この比較は一覧から消えました。新しい結果に置き換わったか、保存の上限を超えました'))
 }
 
 const source = new EventSource('/events')
 const queue = { last: Promise.resolve() }
-const enqueueRefresh = () => {
-  queue.last = queue.last.then(refresh).catch(() => {})
+const enqueueRefresh = (announced) => {
+  queue.last = queue.last.then(() => refresh(announced)).catch(() => {})
 }
-source.addEventListener('open', enqueueRefresh)
-source.addEventListener('run', enqueueRefresh)
-source.addEventListener('retire', () => {
-  source.close()
-  status.append(textElement('span', '開いている画面が多いため、この画面の自動更新を止めました。再読み込みすると再開します'))
-})
 const connection = { timer: undefined }
-const reportLost = () => {
-  source.close()
-  status.append(textElement('span', '一覧画面のサーバーが止まったか入れ替わったため、この画面は更新されません。次の比較で新しいタブが開きます'))
-}
 source.addEventListener('open', () => {
   clearTimeout(connection.timer)
   connection.timer = undefined
+  notify('stopped')
+  enqueueRefresh()
 })
+source.addEventListener('run', ({ data }) => enqueueRefresh(data))
 source.addEventListener('error', () => {
-  if (source.readyState === EventSource.CLOSED) {
-    clearTimeout(connection.timer)
-    return reportLost()
-  }
-  connection.timer ??= setTimeout(reportLost, 10000)
+  connection.timer ??= setTimeout(() => {
+    notify('stopped', textElement('span', '一覧画面のサーバーが止まっています。次の比較で自動でつながり直します'))
+  }, 10000)
+})
+source.addEventListener('retire', () => {
+  source.close()
+  notify('retired', textElement('span', '開いている画面が多いため、この画面の自動更新を止めました。再読み込みすると再開します'))
 })
 `
 
 const EMPTY_SCRIPT = `
 new EventSource('/events').addEventListener('run', () => location.replace('/'))
-`
-
-/** url へ移るだけのページ。 */
-export const renderRedirect = (url: string) => `<!doctype html>
-<html lang="ja">
-<head>
-<meta charset="utf-8" />
-<meta http-equiv="refresh" content="0;url=${escapeHtml(url)}" />
-<title>VRT</title>
-</head>
-<body></body>
-</html>
 `
 
 const shell = (nonce: string, title: string, body: string) => `<!doctype html>
@@ -329,13 +331,6 @@ ${body}
 </body>
 </html>
 `
-
-/** cookie が無い要求への案内。保存した内容は含めない。 */
-export const renderDenied = (nonce: string) =>
-  shell(nonce, 'VRT', `<main>
-<h1 class="notice">この画面は表示できません</h1>
-<p class="notice">比較の画面は、比較を実行したときに自動で開いたブラウザでだけ見られます。開いている比較の画面をすべて閉じてから、もう一度比較を実行してください</p>
-</main>`)
 
 /** 比較の一覧と、選んだ比較のレポートを並べた画面。selected が無ければ notice を出す。 */
 export const renderPage = ({ entries, nonce, selected, notice }: PageInput) => {

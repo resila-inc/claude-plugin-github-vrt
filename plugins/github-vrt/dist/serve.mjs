@@ -1,8 +1,8 @@
 import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
 
 // src/serve.ts
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync as readdirSync2, readFileSync as readFileSync2, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync as readFileSync2, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { basename as basename2, join as join4, resolve as resolve2 } from "node:path";
@@ -503,8 +503,8 @@ p.notice { max-width: 640px; color: var(--muted); }
 }
 .toast:not(:has(#status > *)) { display: none; }
 #status { display: grid; gap: 4px; min-width: 0; }
-.toast a { color: inherit; font-weight: 600; }
-.toast button { padding: 4px; border-radius: 4px; }
+.toast a, #status button { justify-self: start; color: inherit; font-weight: 600; text-decoration: underline; }
+.toast > button { padding: 4px; border-radius: 4px; }
 .toast :focus-visible { outline-color: currentColor; }
 @media (max-width: 799.98px) {
   header { flex-direction: column; align-items: stretch; padding: 8px; }
@@ -542,10 +542,6 @@ const header = document.querySelector('header')
 new ResizeObserver(() => {
   document.documentElement.style.setProperty('--top', header.offsetHeight + 'px')
 }).observe(header)
-document.querySelector('.toast button').addEventListener('click', () => {
-  status.replaceChildren()
-  toggle.focus()
-})
 
 const UNITS = [['day', 86400], ['hour', 3600], ['minute', 60]]
 const relative = new Intl.RelativeTimeFormat('ja-JP', { numeric: 'auto' })
@@ -592,70 +588,78 @@ const textElement = (name, text) => {
 
 const idsIn = (root) => [...root.querySelectorAll('a')].map((link) => link.dataset.id)
 
-const refresh = async () => {
+const notices = new Map()
+const notify = (key, ...elements) => {
+  if (elements.length > 0) notices.set(key, elements)
+  if (elements.length === 0) notices.delete(key)
+  status.replaceChildren(...[...notices.values()].flat())
+}
+document.querySelector('.toast > button').addEventListener('click', () => {
+  notices.clear()
+  notify('news')
+  toggle.focus()
+})
+
+const announceNews = () => {
+  const links = [...list.querySelectorAll('a')].filter((link) => fresh.has(link.dataset.id))
+  if (links.length === 0) return notify('news')
+  if (links.length === 1) {
+    const link = textElement('a', '\u958B\u304F')
+    link.href = links[0].getAttribute('href')
+    return notify('news', textElement('span', '\u65B0\u3057\u3044\u6BD4\u8F03: ' + links[0].querySelector('b').textContent), link)
+  }
+  const button = textElement('button', '\u4E00\u89A7\u3092\u898B\u308B')
+  button.type = 'button'
+  button.addEventListener('click', () => {
+    notify('news')
+    setOpen(true)
+    links[0].focus()
+  })
+  notify('news', textElement('span', '\u65B0\u3057\u3044\u6BD4\u8F03 ' + links.length + ' \u4EF6'), button)
+}
+
+const refresh = async (announced) => {
   const template = document.createElement('template')
   template.innerHTML = await (await fetch(location.pathname)).text()
   const next = template.content.getElementById('run-list')
   if (!next) return
   const known = new Set(idsIn(list))
-  const added = idsIn(next).filter((id) => !known.has(id))
+  const added = idsIn(next).filter((id) => id !== current && (id === announced || !known.has(id)))
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : undefined
   list.replaceChildren(...next.children)
   if (focused) linkOf(focused)?.focus({ preventScroll: true })
   added.forEach((id) => fresh.add(id))
   remember()
   decorate()
-  const messages = []
-  const newest = added.length > 0 ? linkOf(added[0]) : undefined
-  if (newest) {
-    const link = textElement('a', '\u958B\u304F')
-    link.href = newest.getAttribute('href')
-    messages.push(textElement('span', '\u65B0\u3057\u3044\u6BD4\u8F03: ' + newest.querySelector('b').textContent), link)
-  }
-  if (current && !linkOf(current)) messages.push(textElement('span', '\u3053\u306E\u6BD4\u8F03\u306F\u4E00\u89A7\u304B\u3089\u6D88\u3048\u307E\u3057\u305F\u3002\u65B0\u3057\u3044\u7D50\u679C\u306B\u7F6E\u304D\u63DB\u308F\u3063\u305F\u304B\u3001\u4FDD\u5B58\u306E\u4E0A\u9650\u3092\u8D85\u3048\u307E\u3057\u305F'))
-  if (messages.length > 0) status.replaceChildren(...messages)
+  if (added.length > 0) announceNews()
+  if (current && !linkOf(current)) notify('gone', textElement('span', '\u3053\u306E\u6BD4\u8F03\u306F\u4E00\u89A7\u304B\u3089\u6D88\u3048\u307E\u3057\u305F\u3002\u65B0\u3057\u3044\u7D50\u679C\u306B\u7F6E\u304D\u63DB\u308F\u3063\u305F\u304B\u3001\u4FDD\u5B58\u306E\u4E0A\u9650\u3092\u8D85\u3048\u307E\u3057\u305F'))
 }
 
 const source = new EventSource('/events')
 const queue = { last: Promise.resolve() }
-const enqueueRefresh = () => {
-  queue.last = queue.last.then(refresh).catch(() => {})
+const enqueueRefresh = (announced) => {
+  queue.last = queue.last.then(() => refresh(announced)).catch(() => {})
 }
-source.addEventListener('open', enqueueRefresh)
-source.addEventListener('run', enqueueRefresh)
-source.addEventListener('retire', () => {
-  source.close()
-  status.append(textElement('span', '\u958B\u3044\u3066\u3044\u308B\u753B\u9762\u304C\u591A\u3044\u305F\u3081\u3001\u3053\u306E\u753B\u9762\u306E\u81EA\u52D5\u66F4\u65B0\u3092\u6B62\u3081\u307E\u3057\u305F\u3002\u518D\u8AAD\u307F\u8FBC\u307F\u3059\u308B\u3068\u518D\u958B\u3057\u307E\u3059'))
-})
 const connection = { timer: undefined }
-const reportLost = () => {
-  source.close()
-  status.append(textElement('span', '\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u304C\u6B62\u307E\u3063\u305F\u304B\u5165\u308C\u66FF\u308F\u3063\u305F\u305F\u3081\u3001\u3053\u306E\u753B\u9762\u306F\u66F4\u65B0\u3055\u308C\u307E\u305B\u3093\u3002\u6B21\u306E\u6BD4\u8F03\u3067\u65B0\u3057\u3044\u30BF\u30D6\u304C\u958B\u304D\u307E\u3059'))
-}
 source.addEventListener('open', () => {
   clearTimeout(connection.timer)
   connection.timer = undefined
+  notify('stopped')
+  enqueueRefresh()
 })
+source.addEventListener('run', ({ data }) => enqueueRefresh(data))
 source.addEventListener('error', () => {
-  if (source.readyState === EventSource.CLOSED) {
-    clearTimeout(connection.timer)
-    return reportLost()
-  }
-  connection.timer ??= setTimeout(reportLost, 10000)
+  connection.timer ??= setTimeout(() => {
+    notify('stopped', textElement('span', '\u4E00\u89A7\u753B\u9762\u306E\u30B5\u30FC\u30D0\u30FC\u304C\u6B62\u307E\u3063\u3066\u3044\u307E\u3059\u3002\u6B21\u306E\u6BD4\u8F03\u3067\u81EA\u52D5\u3067\u3064\u306A\u304C\u308A\u76F4\u3057\u307E\u3059'))
+  }, 10000)
+})
+source.addEventListener('retire', () => {
+  source.close()
+  notify('retired', textElement('span', '\u958B\u3044\u3066\u3044\u308B\u753B\u9762\u304C\u591A\u3044\u305F\u3081\u3001\u3053\u306E\u753B\u9762\u306E\u81EA\u52D5\u66F4\u65B0\u3092\u6B62\u3081\u307E\u3057\u305F\u3002\u518D\u8AAD\u307F\u8FBC\u307F\u3059\u308B\u3068\u518D\u958B\u3057\u307E\u3059'))
 })
 `;
 var EMPTY_SCRIPT = `
 new EventSource('/events').addEventListener('run', () => location.replace('/'))
-`;
-var renderRedirect = (url) => `<!doctype html>
-<html lang="ja">
-<head>
-<meta charset="utf-8" />
-<meta http-equiv="refresh" content="0;url=${escapeHtml(url)}" />
-<title>VRT</title>
-</head>
-<body></body>
-</html>
 `;
 var shell = (nonce, title, body) => `<!doctype html>
 <html lang="ja">
@@ -671,10 +675,6 @@ ${body}
 </body>
 </html>
 `;
-var renderDenied = (nonce) => shell(nonce, "VRT", `<main>
-<h1 class="notice">\u3053\u306E\u753B\u9762\u306F\u8868\u793A\u3067\u304D\u307E\u305B\u3093</h1>
-<p class="notice">\u6BD4\u8F03\u306E\u753B\u9762\u306F\u3001\u6BD4\u8F03\u3092\u5B9F\u884C\u3057\u305F\u3068\u304D\u306B\u81EA\u52D5\u3067\u958B\u3044\u305F\u30D6\u30E9\u30A6\u30B6\u3067\u3060\u3051\u898B\u3089\u308C\u307E\u3059\u3002\u958B\u3044\u3066\u3044\u308B\u6BD4\u8F03\u306E\u753B\u9762\u3092\u3059\u3079\u3066\u9589\u3058\u3066\u304B\u3089\u3001\u3082\u3046\u4E00\u5EA6\u6BD4\u8F03\u3092\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044</p>
-</main>`);
 var renderPage = ({ entries, nonce, selected, notice }) => {
   const id = selected && basename(selected.dir);
   const title = selected?.run.title ?? "VRT";
@@ -714,12 +714,13 @@ ${content}
 var PORTS = [47831, 47832, 47833, 47834, 47835];
 var STALE_CHECKS = 3;
 var STALE_INTERVAL_MS = 50;
-var TICKET_MS = 60 * 1e3;
+var OPENING_MS = 10 * 1e3;
+var RECONNECT_MS = 1e3;
+var SETTLE_MS = Number(process.env.GITHUB_VRT_SETTLE_MS) || 2 * RECONNECT_MS;
 var HEARTBEAT_MS = 25 * 1e3;
 var MAX_STREAMS = 4;
 var IDLE_MS = Number(process.env.GITHUB_VRT_IDLE_MS) || 30 * 60 * 1e3;
-var COOKIE = "github_vrt";
-var TICKET_PAGE = /^open-[0-9a-f]{16}\.html$/;
+var HOSTS = ["github-vrt.localhost", "localhost", "127.0.0.1", "[::1]"];
 var COMMON_HEADERS = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
@@ -750,18 +751,19 @@ var readBody = async (request) => {
   for await (const chunk of request) chunks.push(chunk);
   return Buffer.concat(chunks).toString();
 };
+var runEvent = (id) => `event: run
+data: ${id}
+
+`;
 var Viewer = class {
-  tickets = /* @__PURE__ */ new Map();
   streams = /* @__PURE__ */ new Set();
-  session = randomBytes(32).toString("hex");
-  host;
+  undelivered = /* @__PURE__ */ new Set();
   port;
-  root;
   stop;
+  settled = sleep(SETTLE_MS);
+  openingUntil = 0;
   idle;
-  constructor(root, port, stop) {
-    this.root = root;
-    this.host = `github-vrt-${randomBytes(16).toString("hex")}.localhost:${port}`;
+  constructor(port, stop) {
     this.port = port;
     this.stop = stop;
     this.touch();
@@ -769,15 +771,13 @@ var Viewer = class {
   }
   handlePublic(request, response) {
     this.touch();
-    if (request.headers.host !== this.host) return sendHtml(response, 403, renderDenied);
+    if (!this.isTrusted(request)) return send(response, 403);
     if (request.method !== "GET") return send(response, 405, { Allow: "GET" });
     if (!request.url?.startsWith("/")) return send(response, 404);
-    const url = new URL(`http://localhost${request.url}`);
-    if (url.pathname === "/open") return this.open(url.searchParams, response);
-    if (!this.hasSession(request)) return sendHtml(response, 403, renderDenied);
-    if (url.pathname === "/events") return this.subscribe(response);
-    if (url.pathname === "/") return this.showLatest(response);
-    const [, id, report] = /^\/runs\/([^/]+)(\/report)?$/.exec(url.pathname) ?? [];
+    const { pathname } = new URL(`http://localhost${request.url}`);
+    if (pathname === "/events") return this.subscribe(response);
+    if (pathname === "/") return this.showLatest(response);
+    const [, id, report] = /^\/runs\/([^/]+)(\/report)?$/.exec(pathname) ?? [];
     if (!id) return send(response, 404);
     return report ? this.showReport(id, response) : this.showRun(id, response);
   }
@@ -792,45 +792,26 @@ var Viewer = class {
     if (route !== "POST /announce") return send(response, 404);
     const { id } = JSON.parse(await readBody(request));
     if (typeof id !== "string" || !RUN_ID.test(id)) return send(response, 400);
-    return sendJson(response, this.announce(id));
+    return sendJson(response, await this.announce(id));
   }
-  announce(id) {
+  /** ほかの Web サイトからの要求を拒む。リンクをたどって画面を開くことだけは許す。 */
+  isTrusted({ headers }) {
+    if (!HOSTS.some((host) => headers.host === `${host}:${this.port}`)) return false;
+    const site = headers["sec-fetch-site"];
+    return site === void 0 || site === "same-origin" || site === "none" || headers["sec-fetch-dest"] === "document";
+  }
+  async announce(id) {
+    if (this.streams.size === 0) await this.settled;
     if (this.streams.size > 0) {
-      this.streams.forEach((stream) => stream.write(`event: run
-data: ${id}
-
-`));
+      this.streams.forEach((stream) => stream.write(runEvent(id)));
       return { delivered: true };
     }
-    const ticket = randomBytes(32).toString("hex");
-    const url = `http://${this.host}/open?ticket=${ticket}&run=${id}`;
-    const page = join4(this.root, `open-${randomBytes(8).toString("hex")}.html`);
-    writeFileSync(page, renderRedirect(url), { flag: "wx", mode: 384 });
-    this.tickets.set(ticket, { expires: Date.now() + TICKET_MS, page });
-    setTimeout(() => this.discard(ticket), TICKET_MS);
-    return { delivered: false, url, page };
-  }
-  discard(ticket) {
-    const issued = this.tickets.get(ticket);
-    if (!issued) return;
-    this.tickets.delete(ticket);
-    rmSync(issued.page, { force: true });
-  }
-  open(query, response) {
-    const ticket = query.get("ticket") ?? "";
-    const run = query.get("run") ?? "";
-    const issued = this.tickets.get(ticket);
-    if (!issued || issued.expires < Date.now() || !RUN_ID.test(run)) return sendHtml(response, 403, renderDenied);
-    this.discard(ticket);
-    response.setHeader("Set-Cookie", `${COOKIE}=${this.session}; HttpOnly; SameSite=Strict; Path=/`);
-    sendHtml(response, 200, () => renderRedirect(`/runs/${run}`));
-  }
-  hasSession(request) {
-    const expected = Buffer.from(`${COOKIE}=${this.session}`);
-    return (request.headers.cookie ?? "").split(";").some((pair) => {
-      const given = Buffer.from(pair.trim());
-      return given.length === expected.length && timingSafeEqual(given, expected);
-    });
+    if (Date.now() < this.openingUntil) {
+      this.undelivered.add(id);
+      return { delivered: true };
+    }
+    this.openingUntil = Date.now() + OPENING_MS;
+    return { delivered: false, url: `http://${HOSTS[0]}:${this.port}/runs/${id}` };
   }
   subscribe(response) {
     if (this.streams.size >= MAX_STREAMS) {
@@ -839,7 +820,11 @@ data: ${id}
       oldest.end("event: retire\ndata: retire\n\n");
     }
     response.writeHead(200, { ...COMMON_HEADERS, "Content-Type": "text/event-stream" });
-    response.write(":\n\n");
+    response.write(`retry: ${RECONNECT_MS}
+
+`);
+    this.undelivered.forEach((id) => response.write(runEvent(id)));
+    this.undelivered.clear();
     this.streams.add(response);
     response.on("close", () => {
       this.streams.delete(response);
@@ -939,13 +924,8 @@ async function main() {
   if (!await claimSocket(control, socket)) process.exit(0);
   chmodSync(socket, 384);
   const identity = identityOf(socket);
-  const removeTicketPages = () => readdirSync2(root).filter((name) => TICKET_PAGE.test(name)).forEach((name) => rmSync(join4(root, name), { force: true }));
-  removeTicketPages();
   const stop = () => {
-    if (identityOf(socket) === identity) {
-      removeTicketPages();
-      rmSync(socket, { force: true });
-    }
+    if (identityOf(socket) === identity) rmSync(socket, { force: true });
     process.exit(0);
   };
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stop);
@@ -954,7 +934,7 @@ async function main() {
     rmSync(socket, { force: true });
     throw error;
   });
-  const viewer = new Viewer(root, port, stop);
+  const viewer = new Viewer(port, stop);
   const fail = (response) => response.headersSent ? response.end() : send(response, 500);
   for (const server of Object.values(servers)) {
     server.on("request", (request, response) => {

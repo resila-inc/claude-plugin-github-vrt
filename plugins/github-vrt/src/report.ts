@@ -3,8 +3,9 @@ import { join } from 'node:path'
 import { type Comparison, type CompareReport, type ComparisonStatus, differencesOf } from './compare.ts'
 import { config } from './config.ts'
 import { describeChange, groupByScreen, nameOf, percent, type Screen } from './describe.ts'
+import { ICONS } from './icons.ts'
 import { escapeHtml } from './page.ts'
-import { clientScript, VIEWER } from './viewer.ts'
+import { clientScript, fadeSlider, VIEWER } from './viewer.ts'
 import { STYLE } from './style.ts'
 import { createThumbnail, thumbnailWidth } from './thumbnail.ts'
 
@@ -111,31 +112,28 @@ const labelOf = (name: string) => name.replaceAll('__', ' · ')
 
 const anchorOf = ({ key }: Comparison) => `image-${encodeURIComponent(key)}`
 
-const icon = (path: string) =>
-  `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${path}</svg>`
-
 const MODES = [
   {
     value: 'side',
     label: '並べる',
-    icon: icon('<rect x="1.5" y="2.5" width="5" height="11" rx="1"/><rect x="9.5" y="2.5" width="5" height="11" rx="1"/>'),
+    icon: ICONS.side,
   },
   {
     value: 'diff',
     label: '差分のみ',
-    icon: icon('<rect x="2" y="1.5" width="12" height="13" rx="1.5"/><path d="M8 4v4M6 6h4M6 11.5h4"/>'),
+    icon: ICONS.diff,
   },
   {
     value: 'overlay',
     label: '重ねる',
-    icon: icon('<rect x="1.5" y="1.5" width="9" height="9" rx="1"/><rect x="5.5" y="5.5" width="9" height="9" rx="1"/>'),
+    icon: ICONS.overlay,
   },
 ] as const
 
 const FADE = `this.closest('.variant').style.setProperty('--fade', this.value / 100)`
 
 const modeSwitch = (comparison: Comparison) => `
-<label class="fade">変更前<input type="range" min="0" max="100" value="50" aria-label="変更後の濃さ" oninput="${escapeHtml(FADE)}">変更後</label>
+${fadeSlider(`oninput="${escapeHtml(FADE)}"`)}
 <div class="segments icons" role="radiogroup" aria-label="${escapeHtml(`${fullNameOf(comparison)} の表示`)}">${MODES.map(
   ({ value, label, icon }) =>
     `<label title="${label}"><input type="radio" name="mode-${escapeHtml(anchorOf(comparison))}" value="${value}" aria-label="${label}"${value === 'side' ? ' checked' : ''}><span>${icon}</span></label>`,
@@ -179,7 +177,7 @@ if (target) {
 
 const NAV_TOGGLE = `
 <button class="nav-toggle" aria-label="画面の一覧" title="画面の一覧" aria-expanded="true" aria-controls="nav" onclick="${escapeHtml(TOGGLE_NAV)}">
-  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.5 3.5h13M1.5 8h13M1.5 12.5h13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+  ${ICONS.menu}
 </button>`
 
 const navState = (comparison: Comparison) => {
@@ -206,7 +204,7 @@ const navigation = (screens: Screen[], images: Images) => `
   <ul>${screens.map((screen) => navScreen(screen, images)).join('')}</ul>
 </nav>`
 
-const FILTERS: readonly { value: ComparisonStatus | 'all'; label: string }[] = [
+const FILTERS: readonly { value: Exclude<ComparisonStatus, 'unchanged'> | 'all'; label: string }[] = [
   { value: 'all', label: 'すべて' },
   { value: 'changed', label: '変更' },
   { value: 'added', label: '追加' },
@@ -216,10 +214,12 @@ const FILTERS: readonly { value: ComparisonStatus | 'all'; label: string }[] = [
 const filterSwitch = (shown: Comparison[]) => {
   const countOf = (value: ComparisonStatus | 'all') =>
     value === 'all' ? shown.length : shown.filter(({ status }) => status === value).length
-  return `<div class="segments" role="radiogroup" aria-label="絞り込み">${FILTERS.map(
+  const filters = FILTERS.filter(({ value }) => countOf(value) > 0)
+  if (filters.length <= 2) return ''
+  return `<div class="segments" role="radiogroup" aria-label="絞り込み">${filters.map(
     ({ value, label }) =>
-      `<label><input type="radio" name="filter" value="${value}"${value === 'all' ? ' checked' : ''}${countOf(value) === 0 ? ' disabled' : ''}>` +
-      `<span>${label} <small>${countOf(value)}</small></span></label>`,
+      `<label title="${label}"><input type="radio" name="filter" value="${value}" aria-label="${label} ${countOf(value)}"${value === 'all' ? ' checked' : ''}>` +
+      `<span class="filter ${value}">${ICONS[value]}<small>${countOf(value)}</small></span></label>`,
   ).join('')}</div>`
 }
 
@@ -248,7 +248,7 @@ const createdAt = ({ generatedAt }: CompareReport) =>
 const summary = ({ total, unchanged }: CompareReport) =>
   unchanged === total
     ? `${total} 枚すべて、変更前と同じです`
-    : `${total} 枚のうち ${total - unchanged} 枚に変更`
+    : `${total - unchanged} / ${total} 枚に変更`
 
 const START_INERT_SCRIPT = `
 const inert = document.getElementById('app')
@@ -282,7 +282,7 @@ const html = (
   <div class="title">
     <h1 id="title">${escapeHtml(title)}</h1>
     <div class="summary">
-      <p>${summary(report)}${omitted > 0 ? `（表示の上限を超えた ${omitted} 枚は省略）` : ''} · ${createdAt(report)}</p>
+      <p>${summary(report)}${omitted > 0 ? `（表示の上限を超えた ${omitted} 枚は省略）` : ''}<span class="created"> · ${createdAt(report)}</span></p>
       ${shown.length > 0 ? filterSwitch(shown) : ''}
     </div>
   </div>

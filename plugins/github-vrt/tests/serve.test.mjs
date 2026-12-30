@@ -170,7 +170,7 @@ function subscribe(port) {
 }
 
 const linksIn = (body) => [...body.matchAll(/<a href="\/runs\/([^"]+)"/g)].map((match) => match[1])
-const externalLinksIn = (body) => [...body.matchAll(/<a href="(https:[^"]+)" target="_blank" rel="noreferrer">([^<]+)<svg/g)].map((match) => [match[2], match[1]])
+const externalLinksIn = (body) => [...body.matchAll(/<a href="(https:[^"]+)" target="_blank" rel="noreferrer" aria-label="GitHub で開く: ([^"]+)" title="GitHub で開く: \2"><svg/g)].map((match) => [match[2], match[1]])
 
 afterEach(async () => {
   closers.splice(0).forEach((close) => close())

@@ -2562,7 +2562,7 @@ import { fileURLToPath } from "node:url";
 var plugin_default = {
   name: "github-vrt",
   description: "PR \u306E\u5909\u66F4\u524D\u5F8C\u306E\u753B\u9762\u3092\u6BD4\u3079\u3001\u5DEE\u5206\u306E\u3042\u308B\u753B\u9762\u3060\u3051\u3092 GitHub PR Artifacts \u3068 PR \u30B3\u30E1\u30F3\u30C8\u306B\u8F09\u305B\u308B\u3002Claude \u306F\u753B\u50CF\u3092\u958B\u304B\u305A\u3001\u8981\u7D04\u3060\u3051\u3092\u8AAD\u3080\u3002",
-  version: "0.3.0",
+  version: "0.3.1",
   license: "MIT",
   keywords: [
     "vrt",
@@ -2702,6 +2702,33 @@ async function openRun(id) {
 import { readFile as readFile2 } from "node:fs/promises";
 import { join as join5 } from "node:path";
 
+// src/icons.ts
+var icon = (path) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+var LEFT = '<rect x="1.5" y="2.5" width="5" height="11" rx="1"/>';
+var RIGHT = '<rect x="9.5" y="2.5" width="5" height="11" rx="1"/>';
+var filled = (shape) => shape.replace("/>", ' fill="currentColor"/>');
+var ICONS = {
+  before: icon(filled(LEFT) + RIGHT),
+  after: icon(LEFT + filled(RIGHT)),
+  side: icon(LEFT + RIGHT),
+  diff: icon('<rect x="2" y="1.5" width="12" height="13" rx="1.5"/><path d="M8 4v4M6 6h4M6 11.5h4"/>'),
+  overlay: icon('<rect x="1.5" y="1.5" width="9" height="9" rx="1"/><rect x="5.5" y="5.5" width="9" height="9" rx="1"/>'),
+  fit: icon('<path d="M1.5 3v10M14.5 3v10M4 8h8M6 6 4 8l2 2M10 6l2 2-2 2"/>'),
+  previous: icon('<path d="m10 3.5-4.5 4.5 4.5 4.5"/>'),
+  next: icon('<path d="m6 3.5 4.5 4.5-4.5 4.5"/>'),
+  close: icon('<path d="m4 4 8 8M12 4l-8 8"/>'),
+  open: icon('<path d="m4 6 4 4 4-4"/>'),
+  menu: icon('<path d="M1.5 3.5h13M1.5 8h13M1.5 12.5h13"/>'),
+  all: icon('<rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9.5" width="4.5" height="4.5" rx="1"/>'),
+  changed: icon('<circle cx="8" cy="8" r="3.5" fill="currentColor"/>'),
+  added: icon('<path d="M8 3v10M3 8h10"/>'),
+  removed: icon('<path d="M3 8h10"/>'),
+  pullRequest: icon('<circle cx="4" cy="3.5" r="1.75"/><circle cx="4" cy="12.5" r="1.75"/><circle cx="12" cy="12.5" r="1.75"/><path d="M4 5.25v5.5M12 10.75V6a2.5 2.5 0 0 0-2.5-2.5H8M9.5 1.5l-2 2 2 2"/>'),
+  code: icon('<path d="m5 4.5-3.5 3.5 3.5 3.5M11 4.5l3.5 3.5-3.5 3.5M9.25 2.5l-2.5 11"/>'),
+  github: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>',
+  commit: icon('<circle cx="8" cy="8" r="2.75"/><path d="M1 8h4.25M10.75 8H15"/>')
+};
+
 // src/style.ts
 var THEME = `
 :root {
@@ -2757,17 +2784,9 @@ header {
 }
 header * { scroll-margin-top: calc(-16px - var(--header)); }
 header h1 { font-size: 16px; line-height: 1.5; }
-header h1:target { display: none; }
+header h1:target, header:has(h1:target) .created { display: none; }
 header p { color: var(--muted); font-size: 13px; }
 .title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.viewer-close, .viewer-move button {
-  padding: 5px 12px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-.viewer-close:hover, .viewer-move button:hover { background: var(--well); }
-
 .summary { display: flex; flex-wrap: wrap; gap: 6px 24px; align-items: center; justify-content: space-between; }
 .segments {
   display: flex;
@@ -2795,13 +2814,17 @@ header p { color: var(--muted); font-size: 13px; }
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
 }
 .segments :focus-visible + span { outline: 2px solid var(--accent); }
-.segments label:has(:disabled) { cursor: default; opacity: 0.45; }
 .segments.icons { background: none; }
-.segments.icons span { display: grid; place-items: center; width: 34px; height: 28px; padding: 0; }
+.segments.icons :is(span, button) { display: grid; place-items: center; width: 34px; height: 28px; padding: 0; }
+.segments button:disabled { opacity: 0.35; cursor: default; }
+.segments .filter { display: flex; gap: 6px; align-items: center; }
+.filter.changed svg { color: var(--changed); }
+.filter.added svg { color: var(--added); }
+.filter.removed svg { color: var(--removed); }
 .fade { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
-.fade input { width: 120px; accent-color: var(--accent); }
+.fade input { width: 120px; margin: 0; accent-color: var(--accent); }
 
-.nav-toggle {
+.nav-toggle, .viewer-close {
   display: grid;
   flex: none;
   place-items: center;
@@ -2813,7 +2836,7 @@ header p { color: var(--muted); font-size: 13px; }
   border-radius: 6px;
   color: var(--muted);
 }
-.nav-toggle:hover, .nav-toggle[aria-expanded="true"] { background: var(--well); color: var(--text); }
+.nav-toggle:hover, .viewer-close:hover, .nav-toggle[aria-expanded="true"] { background: var(--well); color: var(--text); }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr); }
 #nav { padding: 16px 12px; }
 @media (min-width: 900px) {
@@ -2947,58 +2970,73 @@ html:not(.ready) .zoom { cursor: default; pointer-events: none; }
 .unchanged li span { margin-left: 8px; font-size: 12px; }
 
 #viewer {
-  width: 100vw;
-  height: 100dvh;
+  --inset: 32px;
+  width: calc(100vw - 2 * var(--inset));
+  height: calc(100dvh - 2 * var(--inset));
   max-width: none;
   max-height: none;
-  margin: 0;
+  margin: auto;
   padding: 0;
-  border: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.4);
   background: var(--well);
   color: var(--text);
 }
+#viewer::backdrop { background: rgb(0 0 0 / 0.6); }
 #viewer[open] { display: flex; flex-direction: column; }
 .viewer-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 20px;
+  gap: 8px;
   align-items: center;
-  padding: 10px 16px;
+  padding: 8px 8px 8px 16px;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 .viewer-bar h2 { flex: 1; min-width: 160px; font-size: 15px; overflow-wrap: anywhere; }
 .viewer-bar h2 span { margin-left: 8px; color: var(--muted); font-weight: 400; }
-.viewer-move { display: flex; gap: 4px; }
-.viewer-move button:disabled { color: var(--muted); opacity: 0.5; cursor: default; }
-.viewer-canvas { flex: 1; overflow: auto; padding: 24px; }
+.viewer-canvas { flex: 1; overflow: auto; overscroll-behavior: contain; padding: 24px 24px 72px; }
+.viewer-bar .segments { background: var(--well); }
+#viewer-fade {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgb(0 0 0 / 0.24);
+  transform: translateX(-50%);
+}
+#viewer-fade input { width: 200px; height: 40px; }
 .viewer-canvas:focus-visible { outline-offset: -2px; }
 .viewer-stage { position: relative; margin: 0 auto; background: var(--bg); outline: 1px solid var(--line); }
 .viewer-stage img { position: absolute; top: 0; left: 0; }
 .viewer-stage img[data-layer="diff"] { opacity: 0.4; }
-.viewer-foot { display: flex; gap: 8px 20px; align-items: center; justify-content: flex-end; width: 100%; }
-.viewer-hint { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; }
 
 @media (max-width: 720px) {
   header { align-items: start; gap: 12px; padding: 12px 16px; }
+  header:has(h1:target) { align-items: center; }
   .segments span { padding: 3px 9px; }
   main { padding: 0 16px 48px; }
   .pictures { gap: 12px; }
-  .viewer-canvas { padding: 12px; }
+  .viewer-canvas { padding: 12px 12px 72px; }
+  .viewer-bar { gap: 4px 8px; padding-left: 12px; }
+  .viewer-bar h2 { flex-basis: calc(100% - 64px); }
+  .viewer-bar .segments { order: 1; }
+  #viewer { --inset: 12px; }
+  .variant .fade { gap: 4px; }
+  .variant .fade input { width: 72px; }
 }
 @media (pointer: coarse) {
-  .viewer-hint { display: none; }
   .viewer-bar button, #nav button { min-height: 44px; }
-  .nav-toggle { width: 44px; height: 44px; }
+  .nav-toggle, .viewer-close { width: 44px; height: 44px; }
 }
 `;
 
 // src/page.ts
 var escapeHtml = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-var icon = (path) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
-var CHEVRON = icon('<path d="m4 6 4 4 4-4"/>');
-var EXTERNAL = icon('<path d="M6 3.5H3.5v9h9V10M9 3h4v4M13 3 7.5 8.5"/>');
-var CLOSE = icon('<path d="m4 4 8 8M12 4l-8 8"/>');
 var STYLE2 = `${THEME}
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -3026,6 +3064,7 @@ time { font-variant-numeric: tabular-nums; }
 .count.removed::before { background: var(--removed); }
 
 header { display: flex; flex: none; gap: 8px 24px; align-items: center; justify-content: space-between; padding: 8px 16px 8px 8px; border-bottom: 1px solid var(--line); }
+header[inert] { background: var(--bg); filter: brightness(0.4); }
 h1 { min-width: 0; }
 .switch { display: flex; gap: 12px; align-items: center; max-width: 100%; padding: 4px 8px 4px 12px; border-radius: 8px; text-align: left; }
 .switch:hover, .switch[aria-expanded="true"] { background: var(--well); }
@@ -3036,10 +3075,10 @@ h1 { min-width: 0; }
 .switch .meta > * + * { margin-left: 12px; }
 .switch svg { color: var(--muted); }
 #new-count { flex: none; padding: 0 8px; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 12px; font-weight: 600; }
-.links { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
-.links a { display: flex; gap: 6px; align-items: center; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; }
-.links a:hover { background: var(--well); }
-.links svg { width: 14px; height: 14px; color: var(--muted); }
+.links { display: flex; flex: none; gap: 4px; align-items: center; }
+.links span { margin-right: 4px; }
+.links a { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; color: var(--muted); }
+.links a:hover { background: var(--well); color: var(--text); }
 
 #runs {
   position: fixed;
@@ -3088,39 +3127,38 @@ p.notice { max-width: 640px; color: var(--muted); }
 .toast > button { padding: 4px; border-radius: 4px; }
 .toast :focus-visible { outline-color: currentColor; }
 @media (max-width: 799.98px) {
-  header { flex-direction: column; align-items: stretch; padding: 8px; }
-  .links { gap: 4px; padding: 0 4px; }
-  .links a { gap: 4px; padding-inline: 8px; font-size: 12px; }
-  .switch { width: 100%; }
-  .switch > span { flex: 1; }
+  header { gap: 4px; padding: 8px; }
+  .links { gap: 0; }
+  .links span { margin: 0; }
+}
+@media (pointer: coarse) {
+  .links a, .toast > button { display: grid; place-items: center; width: 44px; height: 44px; }
 }
 `;
 
 // src/viewer.ts
+var button = (attributes, name, content) => `<button ${attributes} aria-label="${name}" title="${name}">${content}</button>`;
+var fadeSlider = (attributes = "") => `<span class="fade">\u524D<input type="range" min="0" max="100" value="50" aria-label="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055" title="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055" ${attributes}>\u5F8C</span>`;
 var VIEWER = `
 <dialog id="viewer" aria-labelledby="viewer-title">
   <div class="viewer-bar">
     <h2 id="viewer-title"></h2>
-    <div class="segments" id="viewer-views" role="group" aria-label="\u8868\u793A">
-      <button data-view="base">\u5909\u66F4\u524D</button>
-      <button data-view="head">\u5909\u66F4\u5F8C</button>
-      <button data-view="diff">\u5DEE\u5206\u306E\u307F</button>
-      <button data-view="overlay">\u91CD\u306D\u308B</button>
+    <div class="segments icons" id="viewer-views" role="group" aria-label="\u8868\u793A">
+      ${button('data-view="base"', "\u5909\u66F4\u524D\uFF08Space \u3067\u5207\u308A\u66FF\u3048\uFF09", ICONS.before)}
+      ${button('data-view="head"', "\u5909\u66F4\u5F8C\uFF08Space \u3067\u5207\u308A\u66FF\u3048\uFF09", ICONS.after)}
+      ${button('data-view="diff"', "\u5DEE\u5206\u306E\u307F", ICONS.diff)}
+      ${button('data-view="overlay"', "\u91CD\u306D\u308B", ICONS.overlay)}
     </div>
-    <div class="segments" id="viewer-zoom" role="group" aria-label="\u500D\u7387">
-      <button data-zoom="fit">\u5E45\u306B\u5408\u308F\u305B\u308B</button>
-      <button data-zoom="1">100%</button>
-      <button data-zoom="2">200%</button>
+    <div class="segments icons" id="viewer-zoom" role="group" aria-label="\u500D\u7387">
+      ${button('data-zoom="fit"', "\u5E45\u306B\u5408\u308F\u305B\u308B", ICONS.fit)}
+      ${button('data-zoom="1"', "100%", "1\xD7")}
+      ${button('data-zoom="2"', "200%", "2\xD7")}
     </div>
-    <div class="viewer-move">
-      <button id="viewer-previous">\u524D\u3078</button>
-      <button id="viewer-next">\u6B21\u3078</button>
+    <div class="segments icons">
+      ${button('id="viewer-previous"', "\u524D\u306E\u753B\u50CF\uFF08\u2190\uFF09", ICONS.previous)}
+      ${button('id="viewer-next"', "\u6B21\u306E\u753B\u50CF\uFF08\u2192\uFF09", ICONS.next)}
     </div>
-    <button class="viewer-close" id="viewer-close">\u9589\u3058\u308B</button>
-    <div class="viewer-foot">
-      <p class="viewer-hint">Space \u3067\u5909\u66F4\u524D\u3068\u5909\u66F4\u5F8C\u3092\u5207\u308A\u66FF\u3048\u3001\u2190 \u2192 \u3067\u524D\u5F8C\u306E\u753B\u50CF\u3078</p>
-      <label class="fade" id="viewer-fade">\u5909\u66F4\u524D<input type="range" min="0" max="100" value="50" aria-label="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055">\u5909\u66F4\u5F8C</label>
-    </div>
+    ${button('class="viewer-close" id="viewer-close"', "\u9589\u3058\u308B\uFF08Esc\uFF09", ICONS.close)}
   </div>
   <div class="viewer-canvas" id="viewer-canvas" tabindex="0" role="region" aria-label="\u753B\u50CF">
     <div class="viewer-stage" id="viewer-stage">
@@ -3129,6 +3167,7 @@ var VIEWER = `
       <img data-layer="diff" alt="">
     </div>
   </div>
+  <div id="viewer-fade">${fadeSlider()}</div>
 </dialog>
 `;
 var clientScript = (dateFormat) => `
@@ -3160,7 +3199,10 @@ const canvas = find('viewer-canvas')
 const stage = find('viewer-stage')
 const fade = find('viewer-fade')
 const layers = [...stage.querySelectorAll('img')]
-const state = { index: 0, view: 'head', zoom: 'fit' }
+const state = { index: undefined, view: 'head', zoom: 'fit', opener: undefined, leaving: false, restoring: false, pressedOutside: false }
+const inLocalPage = /^\\/runs\\/[^/]+\\/report$/.test(location.pathname)
+const usesHistory = inLocalPage || window === parent
+const tellPage = (viewer) => inLocalPage && parent.postMessage({ viewer }, '*')
 
 const viewsOf = () => VIEWS_BY_STATUS[variants[state.index].dataset.status]
 
@@ -3187,7 +3229,7 @@ const setView = (view) => {
   state.view = view
   const overlay = view === 'overlay'
   for (const image of layers) image.hidden = !LAYERS_BY_VIEW[view].includes(image.dataset.layer)
-  fade.style.visibility = overlay ? '' : 'hidden'
+  fade.hidden = !overlay
   layers[1].style.opacity = overlay ? fade.querySelector('input').value / 100 : 1
   press('viewer-views', 'view', view)
 }
@@ -3229,15 +3271,57 @@ const move = (step) => {
   if (next >= 0) show(next, state.view)
 }
 
+const open = (index, view) => {
+  dialog.showModal()
+  tellPage(true)
+  press('viewer-zoom', 'zoom', state.zoom)
+  show(index, view)
+  canvas.focus()
+}
+
 document.querySelector('main').addEventListener('click', (event) => {
   const button = event.target.closest('.zoom')
   if (!button) return
-  dialog.showModal()
-  press('viewer-zoom', 'zoom', state.zoom)
   const variant = button.closest('.variant')
   const mode = variant.querySelector('[type=radio]:checked')?.value ?? 'side'
-  show(variants.indexOf(variant), mode === 'side' ? button.dataset.view : mode)
-  canvas.focus()
+  open(variants.indexOf(variant), mode === 'side' ? button.dataset.view : mode)
+  state.opener = button
+  if (usesHistory) history.pushState({ viewer: true }, '')
+})
+
+const restoreFocus = () => {
+  if (document.activeElement !== document.body) return
+  state.restoring = true
+  state.opener?.focus({ preventScroll: true })
+  state.restoring = false
+}
+
+tellPage(false)
+if (usesHistory && history.state?.viewer) history.replaceState(null, '')
+dialog.addEventListener('close', () => {
+  tellPage(false)
+  if (!usesHistory || !history.state?.viewer || state.leaving) return
+  state.leaving = true
+  history.back()
+})
+window.addEventListener('popstate', (event) => {
+  const leaving = state.leaving
+  state.leaving = false
+  const reopens = !leaving && event.state?.viewer && !dialog.open
+  if (reopens && state.index !== undefined) return open(state.index, state.view)
+  if (reopens) history.replaceState(null, '')
+  if (!leaving && !event.state?.viewer) dialog.close()
+  if (!dialog.open) setTimeout(restoreFocus)
+})
+window.addEventListener('message', ({ source, data }) => {
+  if (inLocalPage && source === parent && data?.close === true) dialog.close()
+})
+
+dialog.addEventListener('pointerdown', ({ target }) => {
+  state.pressedOutside = target === dialog
+})
+dialog.addEventListener('click', ({ target }) => {
+  if (target === dialog && state.pressedOutside) dialog.close()
 })
 
 dialog.querySelector('.viewer-bar').addEventListener('click', (event) => {
@@ -3252,9 +3336,13 @@ dialog.querySelector('.viewer-bar').addEventListener('click', (event) => {
 })
 
 document.querySelector('main').addEventListener('focusin', ({ target, relatedTarget }) => {
-  if (dialog.contains(relatedTarget) || !target.matches(':focus-visible')) return
+  if (state.restoring || dialog.contains(relatedTarget) || !target.matches(':focus-visible')) return
   if (target.getBoundingClientRect().top >= document.querySelector('header').getBoundingClientRect().bottom) return
   target.scrollIntoView({ block: 'start' })
+})
+
+window.addEventListener('focus', () => {
+  if (dialog.open && document.activeElement === document.body) canvas.focus({ preventScroll: true })
 })
 
 fade.addEventListener('input', () => setView('overlay'))
@@ -3396,29 +3484,28 @@ var FLAT_RATIO = 3;
 var isFlat = ({ width, height }) => width / height >= FLAT_RATIO;
 var labelOf = (name) => name.replaceAll("__", " \xB7 ");
 var anchorOf = ({ key }) => `image-${encodeURIComponent(key)}`;
-var icon2 = (path) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${path}</svg>`;
 var MODES = [
   {
     value: "side",
     label: "\u4E26\u3079\u308B",
-    icon: icon2('<rect x="1.5" y="2.5" width="5" height="11" rx="1"/><rect x="9.5" y="2.5" width="5" height="11" rx="1"/>')
+    icon: ICONS.side
   },
   {
     value: "diff",
     label: "\u5DEE\u5206\u306E\u307F",
-    icon: icon2('<rect x="2" y="1.5" width="12" height="13" rx="1.5"/><path d="M8 4v4M6 6h4M6 11.5h4"/>')
+    icon: ICONS.diff
   },
   {
     value: "overlay",
     label: "\u91CD\u306D\u308B",
-    icon: icon2('<rect x="1.5" y="1.5" width="9" height="9" rx="1"/><rect x="5.5" y="5.5" width="9" height="9" rx="1"/>')
+    icon: ICONS.overlay
   }
 ];
 var FADE = `this.closest('.variant').style.setProperty('--fade', this.value / 100)`;
 var modeSwitch = (comparison) => `
-<label class="fade">\u5909\u66F4\u524D<input type="range" min="0" max="100" value="50" aria-label="\u5909\u66F4\u5F8C\u306E\u6FC3\u3055" oninput="${escapeHtml(FADE)}">\u5909\u66F4\u5F8C</label>
+${fadeSlider(`oninput="${escapeHtml(FADE)}"`)}
 <div class="segments icons" role="radiogroup" aria-label="${escapeHtml(`${fullNameOf(comparison)} \u306E\u8868\u793A`)}">${MODES.map(
-  ({ value, label, icon: icon3 }) => `<label title="${label}"><input type="radio" name="mode-${escapeHtml(anchorOf(comparison))}" value="${value}" aria-label="${label}"${value === "side" ? " checked" : ""}><span>${icon3}</span></label>`
+  ({ value, label, icon: icon2 }) => `<label title="${label}"><input type="radio" name="mode-${escapeHtml(anchorOf(comparison))}" value="${value}" aria-label="${label}"${value === "side" ? " checked" : ""}><span>${icon2}</span></label>`
 ).join("")}</div>`;
 var variant2 = (comparison, images) => `
 <div class="variant${isFlat(comparison) ? " flat" : ""}" id="${escapeHtml(anchorOf(comparison))}" tabindex="-1" data-key="${escapeHtml(comparison.key)}" data-status="${comparison.status}">
@@ -3452,7 +3539,7 @@ if (target) {
 }`;
 var NAV_TOGGLE = `
 <button class="nav-toggle" aria-label="\u753B\u9762\u306E\u4E00\u89A7" title="\u753B\u9762\u306E\u4E00\u89A7" aria-expanded="true" aria-controls="nav" onclick="${escapeHtml(TOGGLE_NAV)}">
-  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.5 3.5h13M1.5 8h13M1.5 12.5h13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+  ${ICONS.menu}
 </button>`;
 var navState = (comparison) => {
   if (comparison.status === "added") return { text: "\u8FFD\u52A0", attribute: ' class="added"' };
@@ -3477,8 +3564,10 @@ var FILTERS = [
 ];
 var filterSwitch = (shown) => {
   const countOf = (value) => value === "all" ? shown.length : shown.filter(({ status }) => status === value).length;
-  return `<div class="segments" role="radiogroup" aria-label="\u7D5E\u308A\u8FBC\u307F">${FILTERS.map(
-    ({ value, label }) => `<label><input type="radio" name="filter" value="${value}"${value === "all" ? " checked" : ""}${countOf(value) === 0 ? " disabled" : ""}><span>${label} <small>${countOf(value)}</small></span></label>`
+  const filters = FILTERS.filter(({ value }) => countOf(value) > 0);
+  if (filters.length <= 2) return "";
+  return `<div class="segments" role="radiogroup" aria-label="\u7D5E\u308A\u8FBC\u307F">${filters.map(
+    ({ value, label }) => `<label title="${label}"><input type="radio" name="filter" value="${value}" aria-label="${label} ${countOf(value)}"${value === "all" ? " checked" : ""}><span class="filter ${value}">${ICONS[value]}<small>${countOf(value)}</small></span></label>`
   ).join("")}</div>`;
 };
 var unchangedList = (comparisons) => {
@@ -3499,7 +3588,7 @@ var DATE_FORMAT = {
   timeZoneName: "short"
 };
 var createdAt = ({ generatedAt }) => `<time datetime="${generatedAt}">${new Date(generatedAt).toLocaleString("ja-JP", DATE_FORMAT)}</time> \u306B\u4F5C\u6210`;
-var summary = ({ total, unchanged }) => unchanged === total ? `${total} \u679A\u3059\u3079\u3066\u3001\u5909\u66F4\u524D\u3068\u540C\u3058\u3067\u3059` : `${total} \u679A\u306E\u3046\u3061 ${total - unchanged} \u679A\u306B\u5909\u66F4`;
+var summary = ({ total, unchanged }) => unchanged === total ? `${total} \u679A\u3059\u3079\u3066\u3001\u5909\u66F4\u524D\u3068\u540C\u3058\u3067\u3059` : `${total - unchanged} / ${total} \u679A\u306B\u5909\u66F4`;
 var START_INERT_SCRIPT = `
 const inert = document.getElementById('app')
 if (!('started' in inert.dataset)) {
@@ -3525,7 +3614,7 @@ var html = (title, report, shown, images, omitted) => {
   <div class="title">
     <h1 id="title">${escapeHtml(title)}</h1>
     <div class="summary">
-      <p>${summary(report)}${omitted > 0 ? `\uFF08\u8868\u793A\u306E\u4E0A\u9650\u3092\u8D85\u3048\u305F ${omitted} \u679A\u306F\u7701\u7565\uFF09` : ""} \xB7 ${createdAt(report)}</p>
+      <p>${summary(report)}${omitted > 0 ? `\uFF08\u8868\u793A\u306E\u4E0A\u9650\u3092\u8D85\u3048\u305F ${omitted} \u679A\u306F\u7701\u7565\uFF09` : ""}<span class="created"> \xB7 ${createdAt(report)}</span></p>
       ${shown.length > 0 ? filterSwitch(shown) : ""}
     </div>
   </div>

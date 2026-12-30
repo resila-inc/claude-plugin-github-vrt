@@ -1,7 +1,7 @@
 {
   "name": "github-vrt",
   "description": "PR の変更前後の画面を比べ、差分のある画面だけを GitHub PR Artifacts と PR コメントに載せる。Claude は画像を開かず、要約だけを読む。",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "MIT",
   "keywords": [
     "vrt",

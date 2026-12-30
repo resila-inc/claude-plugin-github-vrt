@@ -66,7 +66,7 @@ import { join as join3, resolve } from "node:path";
 var plugin_default = {
   name: "github-vrt",
   description: "PR \u306E\u5909\u66F4\u524D\u5F8C\u306E\u753B\u9762\u3092\u6BD4\u3079\u3001\u5DEE\u5206\u306E\u3042\u308B\u753B\u9762\u3060\u3051\u3092 GitHub PR Artifacts \u3068 PR \u30B3\u30E1\u30F3\u30C8\u306B\u8F09\u305B\u308B\u3002Claude \u306F\u753B\u50CF\u3092\u958B\u304B\u305A\u3001\u8981\u7D04\u3060\u3051\u3092\u8AAD\u3080\u3002",
-  version: "0.3.0",
+  version: "0.3.1",
   license: "MIT",
   keywords: [
     "vrt",
@@ -82,6 +82,33 @@ var socketPath = () => join3(resolve(stateDir()), "server.sock");
 
 // src/page.ts
 import { basename } from "node:path";
+
+// src/icons.ts
+var icon = (path) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+var LEFT = '<rect x="1.5" y="2.5" width="5" height="11" rx="1"/>';
+var RIGHT = '<rect x="9.5" y="2.5" width="5" height="11" rx="1"/>';
+var filled = (shape) => shape.replace("/>", ' fill="currentColor"/>');
+var ICONS = {
+  before: icon(filled(LEFT) + RIGHT),
+  after: icon(LEFT + filled(RIGHT)),
+  side: icon(LEFT + RIGHT),
+  diff: icon('<rect x="2" y="1.5" width="12" height="13" rx="1.5"/><path d="M8 4v4M6 6h4M6 11.5h4"/>'),
+  overlay: icon('<rect x="1.5" y="1.5" width="9" height="9" rx="1"/><rect x="5.5" y="5.5" width="9" height="9" rx="1"/>'),
+  fit: icon('<path d="M1.5 3v10M14.5 3v10M4 8h8M6 6 4 8l2 2M10 6l2 2-2 2"/>'),
+  previous: icon('<path d="m10 3.5-4.5 4.5 4.5 4.5"/>'),
+  next: icon('<path d="m6 3.5 4.5 4.5-4.5 4.5"/>'),
+  close: icon('<path d="m4 4 8 8M12 4l-8 8"/>'),
+  open: icon('<path d="m4 6 4 4 4-4"/>'),
+  menu: icon('<path d="M1.5 3.5h13M1.5 8h13M1.5 12.5h13"/>'),
+  all: icon('<rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="2" y="9.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9.5" width="4.5" height="4.5" rx="1"/>'),
+  changed: icon('<circle cx="8" cy="8" r="3.5" fill="currentColor"/>'),
+  added: icon('<path d="M8 3v10M3 8h10"/>'),
+  removed: icon('<path d="M3 8h10"/>'),
+  pullRequest: icon('<circle cx="4" cy="3.5" r="1.75"/><circle cx="4" cy="12.5" r="1.75"/><circle cx="12" cy="12.5" r="1.75"/><path d="M4 5.25v5.5M12 10.75V6a2.5 2.5 0 0 0-2.5-2.5H8M9.5 1.5l-2 2 2 2"/>'),
+  code: icon('<path d="m5 4.5-3.5 3.5 3.5 3.5M11 4.5l3.5 3.5-3.5 3.5M9.25 2.5l-2.5 11"/>'),
+  github: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>',
+  commit: icon('<circle cx="8" cy="8" r="2.75"/><path d="M1 8h4.25M10.75 8H15"/>')
+};
 
 // src/style.ts
 var THEME = `
@@ -138,17 +165,9 @@ header {
 }
 header * { scroll-margin-top: calc(-16px - var(--header)); }
 header h1 { font-size: 16px; line-height: 1.5; }
-header h1:target { display: none; }
+header h1:target, header:has(h1:target) .created { display: none; }
 header p { color: var(--muted); font-size: 13px; }
 .title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.viewer-close, .viewer-move button {
-  padding: 5px 12px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-.viewer-close:hover, .viewer-move button:hover { background: var(--well); }
-
 .summary { display: flex; flex-wrap: wrap; gap: 6px 24px; align-items: center; justify-content: space-between; }
 .segments {
   display: flex;
@@ -176,13 +195,17 @@ header p { color: var(--muted); font-size: 13px; }
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
 }
 .segments :focus-visible + span { outline: 2px solid var(--accent); }
-.segments label:has(:disabled) { cursor: default; opacity: 0.45; }
 .segments.icons { background: none; }
-.segments.icons span { display: grid; place-items: center; width: 34px; height: 28px; padding: 0; }
+.segments.icons :is(span, button) { display: grid; place-items: center; width: 34px; height: 28px; padding: 0; }
+.segments button:disabled { opacity: 0.35; cursor: default; }
+.segments .filter { display: flex; gap: 6px; align-items: center; }
+.filter.changed svg { color: var(--changed); }
+.filter.added svg { color: var(--added); }
+.filter.removed svg { color: var(--removed); }
 .fade { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
-.fade input { width: 120px; accent-color: var(--accent); }
+.fade input { width: 120px; margin: 0; accent-color: var(--accent); }
 
-.nav-toggle {
+.nav-toggle, .viewer-close {
   display: grid;
   flex: none;
   place-items: center;
@@ -194,7 +217,7 @@ header p { color: var(--muted); font-size: 13px; }
   border-radius: 6px;
   color: var(--muted);
 }
-.nav-toggle:hover, .nav-toggle[aria-expanded="true"] { background: var(--well); color: var(--text); }
+.nav-toggle:hover, .viewer-close:hover, .nav-toggle[aria-expanded="true"] { background: var(--well); color: var(--text); }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr); }
 #nav { padding: 16px 12px; }
 @media (min-width: 900px) {
@@ -328,49 +351,68 @@ html:not(.ready) .zoom { cursor: default; pointer-events: none; }
 .unchanged li span { margin-left: 8px; font-size: 12px; }
 
 #viewer {
-  width: 100vw;
-  height: 100dvh;
+  --inset: 32px;
+  width: calc(100vw - 2 * var(--inset));
+  height: calc(100dvh - 2 * var(--inset));
   max-width: none;
   max-height: none;
-  margin: 0;
+  margin: auto;
   padding: 0;
-  border: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.4);
   background: var(--well);
   color: var(--text);
 }
+#viewer::backdrop { background: rgb(0 0 0 / 0.6); }
 #viewer[open] { display: flex; flex-direction: column; }
 .viewer-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 20px;
+  gap: 8px;
   align-items: center;
-  padding: 10px 16px;
+  padding: 8px 8px 8px 16px;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 .viewer-bar h2 { flex: 1; min-width: 160px; font-size: 15px; overflow-wrap: anywhere; }
 .viewer-bar h2 span { margin-left: 8px; color: var(--muted); font-weight: 400; }
-.viewer-move { display: flex; gap: 4px; }
-.viewer-move button:disabled { color: var(--muted); opacity: 0.5; cursor: default; }
-.viewer-canvas { flex: 1; overflow: auto; padding: 24px; }
+.viewer-canvas { flex: 1; overflow: auto; overscroll-behavior: contain; padding: 24px 24px 72px; }
+.viewer-bar .segments { background: var(--well); }
+#viewer-fade {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgb(0 0 0 / 0.24);
+  transform: translateX(-50%);
+}
+#viewer-fade input { width: 200px; height: 40px; }
 .viewer-canvas:focus-visible { outline-offset: -2px; }
 .viewer-stage { position: relative; margin: 0 auto; background: var(--bg); outline: 1px solid var(--line); }
 .viewer-stage img { position: absolute; top: 0; left: 0; }
 .viewer-stage img[data-layer="diff"] { opacity: 0.4; }
-.viewer-foot { display: flex; gap: 8px 20px; align-items: center; justify-content: flex-end; width: 100%; }
-.viewer-hint { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; }
 
 @media (max-width: 720px) {
   header { align-items: start; gap: 12px; padding: 12px 16px; }
+  header:has(h1:target) { align-items: center; }
   .segments span { padding: 3px 9px; }
   main { padding: 0 16px 48px; }
   .pictures { gap: 12px; }
-  .viewer-canvas { padding: 12px; }
+  .viewer-canvas { padding: 12px 12px 72px; }
+  .viewer-bar { gap: 4px 8px; padding-left: 12px; }
+  .viewer-bar h2 { flex-basis: calc(100% - 64px); }
+  .viewer-bar .segments { order: 1; }
+  #viewer { --inset: 12px; }
+  .variant .fade { gap: 4px; }
+  .variant .fade input { width: 72px; }
 }
 @media (pointer: coarse) {
-  .viewer-hint { display: none; }
   .viewer-bar button, #nav button { min-height: 44px; }
-  .nav-toggle { width: 44px; height: 44px; }
+  .nav-toggle, .viewer-close { width: 44px; height: 44px; }
 }
 `;
 
@@ -381,10 +423,10 @@ var githubLinks = ({ identity, pullRequest, baseSha, headSha }) => {
   if (!GITHUB.test(identity)) return [];
   const repository = `https://${identity}`;
   const changes = pullRequest !== void 0 && Number.isInteger(pullRequest) && pullRequest > 0 ? [
-    { label: `PR #${pullRequest}`, href: `${repository}/pull/${pullRequest}` },
-    { label: "\u30B3\u30FC\u30C9\u306E\u5DEE\u5206", href: `${repository}/pull/${pullRequest}/files` }
-  ] : [{ label: "\u30B3\u30FC\u30C9\u306E\u5DEE\u5206", href: `${repository}/compare/${baseSha}...${headSha}` }];
-  return [...changes, { label: `\u30B3\u30DF\u30C3\u30C8 ${headSha.slice(0, 7)}`, href: `${repository}/commit/${headSha}` }];
+    { icon: ICONS.pullRequest, label: `PR #${pullRequest}`, href: `${repository}/pull/${pullRequest}` },
+    { icon: ICONS.code, label: "\u30B3\u30FC\u30C9\u306E\u5DEE\u5206", href: `${repository}/pull/${pullRequest}/files` }
+  ] : [{ icon: ICONS.code, label: "\u30B3\u30FC\u30C9\u306E\u5DEE\u5206", href: `${repository}/compare/${baseSha}...${headSha}` }];
+  return [...changes, { icon: ICONS.commit, label: `\u30B3\u30DF\u30C3\u30C8 ${headSha.slice(0, 7)}`, href: `${repository}/commit/${headSha}` }];
 };
 var COUNTS = [
   { status: "changed", label: "\u5909\u66F4" },
@@ -414,10 +456,6 @@ var listItem = (entry, selected) => {
 <span class="sub meta">${countsOf(run)}${savedAtOf2(run)}<span class="badge" hidden>\u65B0\u7740</span></span>
 </a></li>`;
 };
-var icon = (path) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
-var CHEVRON = icon('<path d="m4 6 4 4 4-4"/>');
-var EXTERNAL = icon('<path d="M6 3.5H3.5v9h9V10M9 3h4v4M13 3 7.5 8.5"/>');
-var CLOSE = icon('<path d="m4 4 8 8M12 4l-8 8"/>');
 var STYLE2 = `${THEME}
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -445,6 +483,7 @@ time { font-variant-numeric: tabular-nums; }
 .count.removed::before { background: var(--removed); }
 
 header { display: flex; flex: none; gap: 8px 24px; align-items: center; justify-content: space-between; padding: 8px 16px 8px 8px; border-bottom: 1px solid var(--line); }
+header[inert] { background: var(--bg); filter: brightness(0.4); }
 h1 { min-width: 0; }
 .switch { display: flex; gap: 12px; align-items: center; max-width: 100%; padding: 4px 8px 4px 12px; border-radius: 8px; text-align: left; }
 .switch:hover, .switch[aria-expanded="true"] { background: var(--well); }
@@ -455,10 +494,10 @@ h1 { min-width: 0; }
 .switch .meta > * + * { margin-left: 12px; }
 .switch svg { color: var(--muted); }
 #new-count { flex: none; padding: 0 8px; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 12px; font-weight: 600; }
-.links { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
-.links a { display: flex; gap: 6px; align-items: center; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; }
-.links a:hover { background: var(--well); }
-.links svg { width: 14px; height: 14px; color: var(--muted); }
+.links { display: flex; flex: none; gap: 4px; align-items: center; }
+.links span { margin-right: 4px; }
+.links a { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; color: var(--muted); }
+.links a:hover { background: var(--well); color: var(--text); }
 
 #runs {
   position: fixed;
@@ -507,11 +546,12 @@ p.notice { max-width: 640px; color: var(--muted); }
 .toast > button { padding: 4px; border-radius: 4px; }
 .toast :focus-visible { outline-color: currentColor; }
 @media (max-width: 799.98px) {
-  header { flex-direction: column; align-items: stretch; padding: 8px; }
-  .links { gap: 4px; padding: 0 4px; }
-  .links a { gap: 4px; padding-inline: 8px; font-size: 12px; }
-  .switch { width: 100%; }
-  .switch > span { flex: 1; }
+  header { gap: 4px; padding: 8px; }
+  .links { gap: 0; }
+  .links span { margin: 0; }
+}
+@media (pointer: coarse) {
+  .links a, .toast > button { display: grid; place-items: center; width: 44px; height: 44px; }
 }
 `;
 var SCRIPT = `
@@ -532,13 +572,26 @@ const setOpen = (open) => {
   if (open) list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
 }
 toggle.addEventListener('click', () => setOpen(nav.hidden))
-backdrop.addEventListener('click', () => setOpen(false))
-addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || nav.hidden) return
+backdrop.addEventListener('click', () => {
   setOpen(false)
-  toggle.focus()
+  if (header.inert) frame.focus()
 })
 const header = document.querySelector('header')
+const frame = document.querySelector('iframe')
+const closeViewer = () => frame.contentWindow.postMessage({ close: true }, '*')
+const focusControls = () => (header.inert ? frame : toggle).focus()
+addEventListener('message', ({ source, data }) => {
+  if (frame && source === frame.contentWindow) header.inert = data?.viewer === true
+})
+addEventListener('click', ({ target }) => {
+  if (header.inert && target === document.body) closeViewer()
+})
+addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return
+  if (nav.hidden) return header.inert && closeViewer()
+  setOpen(false)
+  focusControls()
+})
 new ResizeObserver(() => {
   document.documentElement.style.setProperty('--top', header.offsetHeight + 'px')
 }).observe(header)
@@ -597,7 +650,7 @@ const notify = (key, ...elements) => {
 document.querySelector('.toast > button').addEventListener('click', () => {
   notices.clear()
   notify('news')
-  toggle.focus()
+  focusControls()
 })
 
 const announceNews = () => {
@@ -678,7 +731,10 @@ ${body}
 var renderPage = ({ entries, nonce, selected, notice }) => {
   const id = selected && basename(selected.dir);
   const title = selected?.run.title ?? "VRT";
-  const links = selected ? githubLinks(selected.run).map(({ label, href }) => `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(label)}${EXTERNAL}</a>`).join("") : "";
+  const links = selected ? githubLinks(selected.run).map(({ icon: icon2, label, href }) => {
+    const name = escapeHtml(`GitHub \u3067\u958B\u304F: ${label}`);
+    return `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer" aria-label="${name}" title="${name}">${icon2}</a>`;
+  }).join("") : "";
   const content = id ? `<iframe src="/runs/${id}/report#title" sandbox="allow-scripts" title="${escapeHtml(`${title} \u306E\u6BD4\u8F03\u30EC\u30DD\u30FC\u30C8`)}"></iframe>` : `<p class="notice">${escapeHtml(notice ?? "")}</p>`;
   if (entries.length === 0) {
     return shell(
@@ -698,14 +754,14 @@ ${content}
     title,
     `<header>
 <h1><button type="button" class="switch" aria-controls="runs" aria-expanded="false" title="${escapeHtml(heading)}">
-<span><b>${escapeHtml(heading)}</b>${details}</span><span id="new-count" hidden></span>${CHEVRON}
+<span><b>${escapeHtml(heading)}</b>${details}</span><span id="new-count" hidden></span>${ICONS.open}
 </button></h1>
-<p class="links">${links}</p>
+<p class="links">${links && `<span title="GitHub">${ICONS.github}</span>`}${links}</p>
 </header>
 <nav id="runs" aria-label="\u6BD4\u8F03\u306E\u4E00\u89A7" hidden><ul id="run-list">${entries.map((entry) => listItem(entry, id)).join("")}</ul></nav>
 <div class="backdrop" hidden></div>
 <main>${content}</main>
-<div class="toast"><div id="status" role="status"></div><button type="button" aria-label="\u901A\u77E5\u3092\u9589\u3058\u308B">${CLOSE}</button></div>
+<div class="toast"><div id="status" role="status"></div><button type="button" aria-label="\u901A\u77E5\u3092\u9589\u3058\u308B">${ICONS.close}</button></div>
 <script nonce="${nonce}">${SCRIPT}</script>`
   );
 };

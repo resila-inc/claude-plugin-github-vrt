@@ -1,4 +1,5 @@
 import { basename } from 'node:path'
+import { ICONS } from './icons.ts'
 import type { RunEntry } from './list-runs.ts'
 import type { Run } from './run.ts'
 import { THEME } from './style.ts'
@@ -22,11 +23,11 @@ const githubLinks = ({ identity, pullRequest, baseSha, headSha }: Run) => {
   const changes =
     pullRequest !== undefined && Number.isInteger(pullRequest) && pullRequest > 0
       ? [
-          { label: `PR #${pullRequest}`, href: `${repository}/pull/${pullRequest}` },
-          { label: 'コードの差分', href: `${repository}/pull/${pullRequest}/files` },
+          { icon: ICONS.pullRequest, label: `PR #${pullRequest}`, href: `${repository}/pull/${pullRequest}` },
+          { icon: ICONS.code, label: 'コードの差分', href: `${repository}/pull/${pullRequest}/files` },
         ]
-      : [{ label: 'コードの差分', href: `${repository}/compare/${baseSha}...${headSha}` }]
-  return [...changes, { label: `コミット ${headSha.slice(0, 7)}`, href: `${repository}/commit/${headSha}` }]
+      : [{ icon: ICONS.code, label: 'コードの差分', href: `${repository}/compare/${baseSha}...${headSha}` }]
+  return [...changes, { icon: ICONS.commit, label: `コミット ${headSha.slice(0, 7)}`, href: `${repository}/commit/${headSha}` }]
 }
 
 const COUNTS = [
@@ -64,13 +65,6 @@ const listItem = (entry: RunEntry, selected: string | undefined) => {
 </a></li>`
 }
 
-const icon = (path: string) =>
-  `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`
-
-const CHEVRON = icon('<path d="m4 6 4 4 4-4"/>')
-const EXTERNAL = icon('<path d="M6 3.5H3.5v9h9V10M9 3h4v4M13 3 7.5 8.5"/>')
-const CLOSE = icon('<path d="m4 4 8 8M12 4l-8 8"/>')
-
 const STYLE = `${THEME}
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -98,6 +92,7 @@ time { font-variant-numeric: tabular-nums; }
 .count.removed::before { background: var(--removed); }
 
 header { display: flex; flex: none; gap: 8px 24px; align-items: center; justify-content: space-between; padding: 8px 16px 8px 8px; border-bottom: 1px solid var(--line); }
+header[inert] { background: var(--bg); filter: brightness(0.4); }
 h1 { min-width: 0; }
 .switch { display: flex; gap: 12px; align-items: center; max-width: 100%; padding: 4px 8px 4px 12px; border-radius: 8px; text-align: left; }
 .switch:hover, .switch[aria-expanded="true"] { background: var(--well); }
@@ -108,10 +103,10 @@ h1 { min-width: 0; }
 .switch .meta > * + * { margin-left: 12px; }
 .switch svg { color: var(--muted); }
 #new-count { flex: none; padding: 0 8px; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 12px; font-weight: 600; }
-.links { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
-.links a { display: flex; gap: 6px; align-items: center; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; }
-.links a:hover { background: var(--well); }
-.links svg { width: 14px; height: 14px; color: var(--muted); }
+.links { display: flex; flex: none; gap: 4px; align-items: center; }
+.links span { margin-right: 4px; }
+.links a { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; color: var(--muted); }
+.links a:hover { background: var(--well); color: var(--text); }
 
 #runs {
   position: fixed;
@@ -160,11 +155,12 @@ p.notice { max-width: 640px; color: var(--muted); }
 .toast > button { padding: 4px; border-radius: 4px; }
 .toast :focus-visible { outline-color: currentColor; }
 @media (max-width: 799.98px) {
-  header { flex-direction: column; align-items: stretch; padding: 8px; }
-  .links { gap: 4px; padding: 0 4px; }
-  .links a { gap: 4px; padding-inline: 8px; font-size: 12px; }
-  .switch { width: 100%; }
-  .switch > span { flex: 1; }
+  header { gap: 4px; padding: 8px; }
+  .links { gap: 0; }
+  .links span { margin: 0; }
+}
+@media (pointer: coarse) {
+  .links a, .toast > button { display: grid; place-items: center; width: 44px; height: 44px; }
 }
 `
 
@@ -186,13 +182,26 @@ const setOpen = (open) => {
   if (open) list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
 }
 toggle.addEventListener('click', () => setOpen(nav.hidden))
-backdrop.addEventListener('click', () => setOpen(false))
-addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || nav.hidden) return
+backdrop.addEventListener('click', () => {
   setOpen(false)
-  toggle.focus()
+  if (header.inert) frame.focus()
 })
 const header = document.querySelector('header')
+const frame = document.querySelector('iframe')
+const closeViewer = () => frame.contentWindow.postMessage({ close: true }, '*')
+const focusControls = () => (header.inert ? frame : toggle).focus()
+addEventListener('message', ({ source, data }) => {
+  if (frame && source === frame.contentWindow) header.inert = data?.viewer === true
+})
+addEventListener('click', ({ target }) => {
+  if (header.inert && target === document.body) closeViewer()
+})
+addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return
+  if (nav.hidden) return header.inert && closeViewer()
+  setOpen(false)
+  focusControls()
+})
 new ResizeObserver(() => {
   document.documentElement.style.setProperty('--top', header.offsetHeight + 'px')
 }).observe(header)
@@ -251,7 +260,7 @@ const notify = (key, ...elements) => {
 document.querySelector('.toast > button').addEventListener('click', () => {
   notices.clear()
   notify('news')
-  toggle.focus()
+  focusControls()
 })
 
 const announceNews = () => {
@@ -338,7 +347,10 @@ export const renderPage = ({ entries, nonce, selected, notice }: PageInput) => {
   const title = selected?.run.title ?? 'VRT'
   const links = selected
     ? githubLinks(selected.run)
-        .map(({ label, href }) => `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(label)}${EXTERNAL}</a>`)
+        .map(({ icon, label, href }) => {
+          const name = escapeHtml(`GitHub で開く: ${label}`)
+          return `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer" aria-label="${name}" title="${name}">${icon}</a>`
+        })
         .join('')
     : ''
   const content = id
@@ -364,14 +376,14 @@ ${content}
     title,
     `<header>
 <h1><button type="button" class="switch" aria-controls="runs" aria-expanded="false" title="${escapeHtml(heading)}">
-<span><b>${escapeHtml(heading)}</b>${details}</span><span id="new-count" hidden></span>${CHEVRON}
+<span><b>${escapeHtml(heading)}</b>${details}</span><span id="new-count" hidden></span>${ICONS.open}
 </button></h1>
-<p class="links">${links}</p>
+<p class="links">${links && `<span title="GitHub">${ICONS.github}</span>`}${links}</p>
 </header>
 <nav id="runs" aria-label="比較の一覧" hidden><ul id="run-list">${entries.map((entry) => listItem(entry, id)).join('')}</ul></nav>
 <div class="backdrop" hidden></div>
 <main>${content}</main>
-<div class="toast"><div id="status" role="status"></div><button type="button" aria-label="通知を閉じる">${CLOSE}</button></div>
+<div class="toast"><div id="status" role="status"></div><button type="button" aria-label="通知を閉じる">${ICONS.close}</button></div>
 <script nonce="${nonce}">${SCRIPT}</script>`,
   )
 }

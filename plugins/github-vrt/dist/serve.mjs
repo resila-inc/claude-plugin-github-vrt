@@ -573,21 +573,25 @@ const setOpen = (open) => {
 }
 toggle.addEventListener('click', () => setOpen(nav.hidden))
 backdrop.addEventListener('click', () => setOpen(false))
-addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || nav.hidden) return
-  setOpen(false)
-  toggle.focus()
-})
 const header = document.querySelector('header')
-new ResizeObserver(() => {
-  document.documentElement.style.setProperty('--top', header.offsetHeight + 'px')
-}).observe(header)
-
 const frame = document.querySelector('iframe')
+const closeViewer = () => frame.contentWindow.postMessage({ close: true }, '*')
+const focusControls = () => (header.inert ? frame : toggle).focus()
 addEventListener('message', ({ source, data }) => {
   if (frame && source === frame.contentWindow) header.inert = data?.viewer === true
 })
-addEventListener('click', () => header.inert && frame.contentWindow.postMessage({ close: true }, '*'))
+addEventListener('click', ({ target }) => {
+  if (header.inert && target === document.body) closeViewer()
+})
+addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return
+  if (nav.hidden) return header.inert && closeViewer()
+  setOpen(false)
+  focusControls()
+})
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--top', header.offsetHeight + 'px')
+}).observe(header)
 
 const UNITS = [['day', 86400], ['hour', 3600], ['minute', 60]]
 const relative = new Intl.RelativeTimeFormat('ja-JP', { numeric: 'auto' })
@@ -643,7 +647,7 @@ const notify = (key, ...elements) => {
 document.querySelector('.toast > button').addEventListener('click', () => {
   notices.clear()
   notify('news')
-  toggle.focus()
+  focusControls()
 })
 
 const announceNews = () => {

@@ -177,7 +177,9 @@ dialog.addEventListener('close', () => {
 window.addEventListener('popstate', (event) => {
   const leaving = state.leaving
   state.leaving = false
-  if (!leaving && event.state?.viewer && !dialog.open && state.index !== undefined) return open(state.index, state.view)
+  const reopens = !leaving && event.state?.viewer && !dialog.open
+  if (reopens && state.index !== undefined) return open(state.index, state.view)
+  if (reopens) history.replaceState(null, '')
   if (!leaving && !event.state?.viewer) dialog.close()
   if (!dialog.open) setTimeout(restoreFocus)
 })
